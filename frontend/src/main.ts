@@ -51,6 +51,11 @@ axios.defaults.xsrfCookieName = "csrftoken";
 
 createInertiaApp({
   title: (title) => `${title} - timeofjustice.eu`,
+  // Inertia no longer uses axios, so its own client needs Django's CSRF names too
+  http: {
+    xsrfCookieName: "csrftoken",
+    xsrfHeaderName: "X-CSRFToken",
+  },
   resolve: (name) => {
     const pages = import.meta.glob("./pages/**/*.vue", { eager: true });
     const page = pages[`./pages/${name}.vue`] as { default: DefineComponent };

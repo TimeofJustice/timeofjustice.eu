@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +16,7 @@ def render_canvas():
     if not canvas:
         return
 
-    current_time = datetime.datetime.now(datetime.UTC)
+    current_time = dt.datetime.now(dt.UTC)
 
     image_name = f"{canvas.name}-{current_time.strftime('%Y%m%d-%H%M%S')}.png"
 

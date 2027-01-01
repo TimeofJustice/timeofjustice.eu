@@ -103,12 +103,7 @@ type totalType =
   | "total-16"
   | "total-17";
 type doubleType =
-  | "double-1"
-  | "double-2"
-  | "double-3"
-  | "double-4"
-  | "double-5"
-  | "double-6";
+  "double-1" | "double-2" | "double-3" | "double-4" | "double-5" | "double-6";
 type tripleType =
   | "triple-any"
   | "triple-1"

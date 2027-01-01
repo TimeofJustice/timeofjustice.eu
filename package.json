@@ -7,6 +7,6 @@
     "lint:fix": "npm --prefix frontend run lint:fix && ruff check --fix backend"
   },
   "devDependencies": {
-    "lefthook": "^2.0.13"
+    "lefthook": "^2.3.3"
   }
 }
