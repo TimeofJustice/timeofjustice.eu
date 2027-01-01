@@ -10,11 +10,7 @@ interface HigherLowerProps {
 }
 
 type GameState =
-  | "not_started"
-  | "first_round"
-  | "still_playing"
-  | "won"
-  | "lost";
+  "not_started" | "first_round" | "still_playing" | "won" | "lost";
 
 interface GameSession {
   sessionId: string;

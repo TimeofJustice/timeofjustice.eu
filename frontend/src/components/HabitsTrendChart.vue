@@ -91,8 +91,7 @@ Interaction.modes.habitDay = (chart, event) => {
   // it: a day that has not happened cannot be logged.
   if (day > (dataset.selectable ?? last)) {
     const projected = chart.getDatasetMeta(1).data[day] as
-      | ((typeof meta.data)[number] & { skip?: boolean })
-      | undefined;
+      ((typeof meta.data)[number] & { skip?: boolean }) | undefined;
 
     return projected && !projected.skip
       ? [{ element: projected, datasetIndex: 1, index: day }]

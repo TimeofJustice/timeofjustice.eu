@@ -246,6 +246,4 @@
 @source inline(
   "bg-{primary,secondary,tertiary,accent,success,info,warning,danger,light,dark,space-blue,aquamarin,blue-grey,brown,dark-green,dark-red}{,/50}"
 );
-@source inline(
-  "bg-dark-gray-{500,600,700,800,900}{,/50}"
-);
+@source inline("bg-dark-gray-{500,600,700,800,900}{,/50}");
