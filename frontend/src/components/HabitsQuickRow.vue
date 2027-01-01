@@ -7,6 +7,8 @@ import {
   isMet,
   isOver,
   roundValue,
+  targetMessage,
+  type HabitReading,
 } from "@composables/habits";
 import type { Habit } from "@/types/Habit.ts";
 
@@ -14,9 +16,11 @@ interface HabitsQuickRowProps {
   habit: Habit;
   /** What is logged for the day this row stands for. */
   value: number;
+  /** The last reading of a measurement, for a day that has none yet. */
+  last?: HabitReading | null;
 }
 
-const { habit, value } = defineProps<HabitsQuickRowProps>();
+const { habit, value, last = null } = defineProps<HabitsQuickRowProps>();
 
 const emit = defineEmits<{ update: [value: number]; open: [] }>();
 
@@ -39,31 +43,37 @@ const goalText = computed(() => goalLabel(habit, i18n.locale.value));
 const isMeasure = computed(() => habit.kind === "measure");
 
 /**
- * Where today's reading stands to the target, which is the thing a measurement
- * is kept for. Falls back to naming the target while nothing has been read today.
+ * The reading today could simply repeat: a measurement that has not been taken
+ * yet today, but has been before.
  */
-const targetHint = computed(() => {
-  const goal = `${format(habit.goal)} ${habit.unit}`.trim();
+const repeatable = computed(() =>
+  isMeasure.value && value <= 0 ? last : null,
+);
 
-  if (value <= 0)
-    return i18n.t("habits.trend.target", {
-      value: format(habit.goal),
-      unit: habit.unit,
+/**
+ * What the buttons step from. A weight is not counted up from nothing, so the
+ * first tap of the day starts at the last reading.
+ */
+const base = computed(() => repeatable.value?.value ?? value);
+
+const withUnit = (number: number) => `${format(number)} ${habit.unit}`.trim();
+
+/** The distance to the target, or what was last read while today has nothing. */
+const hint = computed(() => {
+  if (repeatable.value) {
+    return i18n.t("habits.day.last", {
+      value: withUnit(repeatable.value.value),
     });
+  }
 
-  const toTarget = roundValue(value - habit.goal);
+  const { key, params } = targetMessage(habit, value, i18n.locale.value);
 
-  if (toTarget === 0) return i18n.t("habits.stats.at_target", { goal });
-
-  return i18n.t(
-    toTarget > 0 ? "habits.stats.above_target" : "habits.stats.below_target",
-    { delta: format(Math.abs(toTarget)), unit: habit.unit, goal },
-  );
+  return i18n.t(key, params);
 });
 </script>
 
 <template>
-  <div class="flex flex-col gap-1.5">
+  <div class="flex min-w-0 flex-col gap-1.5">
     <div class="flex items-center gap-2">
       <span
         class="size-3 shrink-0 rounded-full"
@@ -91,8 +101,15 @@ const targetHint = computed(() => {
       </span>
 
       <span v-else class="shrink-0 text-sm whitespace-nowrap text-accent">
+        <iconify-icon
+          v-if="reached"
+          icon="fa6-solid:check"
+          class="mr-1 align-[-0.1em] text-success-bright"
+        />
         <span
-          :class="over ? 'text-warning' : reached ? 'text-success' : undefined"
+          :class="
+            over ? 'text-warning' : reached ? 'text-success-bright' : undefined
+          "
         >
           {{ format(value) }}
         </span>
@@ -103,27 +120,46 @@ const targetHint = computed(() => {
     <div class="flex items-center gap-2">
       <!-- No bar for a measurement, because there is no meter to fill. How far
            it is from the target sits there instead, which is what is kept. -->
-      <span v-if="isMeasure" class="grow truncate text-sm text-accent">
-        {{ targetHint }}
+      <span
+        v-if="isMeasure"
+        class="line-clamp-2 min-w-0 grow text-sm leading-tight text-accent"
+      >
+        {{ hint }}
       </span>
 
       <UiProgress v-else class="h-2 grow">
-        <!-- Warning, not success, once the zone has been overshot: the bar is
-             full either way, so the colour is what tells them apart. -->
+        <!-- In the habit's own colour, like its squares below. Except once the
+             zone has been overshot: the bar is full either way, so the colour
+             is what tells the two apart. -->
         <UiProgressBar
           :value="percentage"
-          :variant="over ? 'warning' : reached ? 'success' : undefined"
+          :variant="over ? 'warning' : undefined"
+          :style="over ? undefined : { backgroundColor: habit.color }"
         />
       </UiProgress>
+
+      <!-- First in the row, so that it goes without moving the others. -->
+      <UiButton
+        v-if="repeatable"
+        variant="secondary"
+        size="sm"
+        square
+        :title="
+          $t('habits.day.repeat_value', { value: withUnit(repeatable.value) })
+        "
+        @click="emit('update', repeatable.value)"
+      >
+        <iconify-icon icon="fa6-solid:equals" />
+      </UiButton>
 
       <!-- One tap is a whole step: this is the fastest way to log a day. -->
       <UiButton
         variant="secondary"
         size="sm"
         square
-        :disabled="value <= 0"
+        :disabled="base <= 0"
         :title="$t('habits.day.subtract', { step: format(habit.step) })"
-        @click="emit('update', Math.max(0, roundValue(value - habit.step)))"
+        @click="emit('update', Math.max(0, roundValue(base - habit.step)))"
       >
         <iconify-icon icon="fa6-solid:minus" />
       </UiButton>
@@ -133,7 +169,7 @@ const targetHint = computed(() => {
         size="sm"
         square
         :title="$t('habits.day.add', { step: format(habit.step) })"
-        @click="emit('update', roundValue(value + habit.step))"
+        @click="emit('update', roundValue(base + habit.step))"
       >
         <iconify-icon icon="fa6-solid:plus" />
       </UiButton>

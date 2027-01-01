@@ -100,14 +100,59 @@ class Habit(models.Model):
     def __str__(self):
         return f"{self.name} ({self.wallet_id})"
 
-    def met_by(self, value):
+    # Filled in by `attach_goals` so a page of habits costs one query instead of
+    # one each. `None` means "not loaded"; an empty list means "never changed".
+    _timeline = None
+
+    def set_goal_timeline(self, periods):
+        self._timeline = None if periods is None else list(periods)
+
+    def goal_timeline(self):
+        """Every goal this habit has had, as `(since, goal, goal_max)`, oldest first."""
+        if self._timeline is None:
+            self.set_goal_timeline(self.goals.values_list("since", "goal", "goal_max"))
+
+        return self._timeline
+
+    def goal_on(self, day):
+        """
+        The goal as it stood on one day, as `(goal, goal_max)`.
+
+        A habit that has never had its goal moved has no timeline at all, and
+        the one it carries now is the one it has always had. Once the goal does
+        move, the periods say which was in force when: raising the bar today
+        leaves yesterday judged by yesterday's bar, which is the whole point of
+        keeping them.
+        """
+        timeline = self.goal_timeline()
+
+        if not timeline:
+            return self.goal, self.goal_max
+
+        chosen = None
+
+        for since, goal, goal_max in timeline:
+            if since > day:
+                break
+
+            chosen = (goal, goal_max)
+
+        # Older than the first period on record. That period is the earliest
+        # goal there is any word of, so it is the best answer for the days
+        # before it as well.
+        return chosen if chosen is not None else timeline[0][1:]
+
+    def met_by(self, value, day):
         """
         Whether a day's value counts as the goal reached.
 
         The one place the rule lives, so a zone cannot mean one thing to the
-        streaks and another to the grid.
+        streaks and another to the grid. The day is part of the question: the
+        goal it is measured against is the one that was set at the time.
         """
-        return value >= self.goal and (self.goal_max is None or value <= self.goal_max)
+        goal, goal_max = self.goal_on(day)
+
+        return value >= goal and (goal_max is None or value <= goal_max)
 
     def json(self):
         return {
@@ -122,6 +167,14 @@ class Habit(models.Model):
             "step": float(self.step),
             "color": self.color,
             "restDays": list(self.rest_days or ()),
+            # Empty for the great majority of habits, which have only ever had
+            # the one goal. The frontend paints each square against the goal of
+            # its own day, so it needs the same timeline the streaks are counted
+            # from.
+            "goals": [
+                {"since": since.isoformat(), "goal": float(goal), "goalMax": float(goal_max) if goal_max is not None else None}
+                for since, goal, goal_max in self.goal_timeline()
+            ],
             "order": self.order,
             "wide": self.wide,
             "archived": self.archived,
@@ -156,18 +209,64 @@ class Entry(models.Model):
         return f"{self.habit.name}: {self.value} on {self.date}"
 
 
+class GoalPeriod(models.Model):
+    """
+    What a habit's goal was, from one day on.
+
+    A goal that is raised should not wipe out the run that was built under the
+    old one: six thousand steps was a full day in March, and deciding in June
+    that a full day is eight thousand does not unmake March. So a change writes
+    a period instead of quietly re-judging every day there has ever been, and
+    `Habit.goal_on` reads the answer back.
+
+    Rows exist only for habits whose goal has actually moved, and only for
+    daily goals: a measurement's `goal` is a target to steer towards rather
+    than a bar a day either clears or does not.
+    """
+
+    habit = models.ForeignKey(Habit, on_delete=models.CASCADE, related_name="goals")
+    # The first day this goal applied. It runs until the next period begins.
+    since = models.DateField()
+    goal = models.DecimalField(
+        max_digits=MAX_DIGITS,
+        decimal_places=DECIMAL_PLACES,
+        validators=[MinValueValidator(SMALLEST), MaxValueValidator(MAX_VALUE)],
+    )
+    goal_max = models.DecimalField(
+        max_digits=MAX_DIGITS,
+        decimal_places=DECIMAL_PLACES,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(SMALLEST), MaxValueValidator(MAX_VALUE)],
+    )
+
+    class Meta:
+        # Oldest first, which is the order `goal_on` walks them in.
+        ordering = ("since",)
+        verbose_name = " Goal period"
+        verbose_name_plural = " Goal periods"
+        constraints = (models.UniqueConstraint(fields=("habit", "since"), name="unique_goal_per_habit_and_day"),)
+
+    def __str__(self):
+        return f"{self.habit.name}: {self.goal} from {self.since}"
+
+
 class Recap(models.Model):
     """
-    How far a wallet's look back at its own week has got.
+    How far a wallet's looks back have got.
 
     `last_week` is the Monday of the most recent week the owner has been shown.
     A week that has ended and is still ahead of this is one they have not seen,
     which is what makes the recap open by itself exactly once per week, and what
     turns a long absence into a single span rather than a queue of dialogs.
+
+    `last_year` is the same for the years. Null for a wallet that has never been
+    asked about one, whose last year is then still waiting to be shown.
     """
 
     wallet = models.OneToOneField("games.Wallet", on_delete=models.CASCADE, related_name="habit_recap")
     last_week = models.DateField()
+    last_year = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:
         verbose_name = " Recap"

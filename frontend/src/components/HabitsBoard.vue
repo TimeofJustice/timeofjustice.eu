@@ -1,25 +1,43 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useMediaQuery } from "@composables/mediaQuery";
+import {
+  applyLanding,
+  boardLandings,
+  liftPanel,
+  packRows,
+  sameArrangement,
+} from "@composables/habitsBoard";
+import { resetViews } from "@composables/habitsView";
 import HabitsBoardPanel from "@components/HabitsBoardPanel.vue";
 import HabitsDropZone from "@components/HabitsDropZone.vue";
+import type { BoardLanding } from "@composables/habitsBoard";
 import type { Habit, HabitEntries } from "@/types/Habit.ts";
 
 interface HabitsBoardProps {
   /** In the order they are laid out; `wide` decides who gets a whole row. */
   habits: Habit[];
   entries: HabitEntries;
+  /** Readings from before the year, for the measurements' trend lines. */
+  carried?: HabitEntries;
   year: number;
   today: string;
   loading?: boolean;
+  /**
+   * Whether the panels can be rearranged. The archive shows the same panels
+   * read-only: its running order is not something anybody arranges.
+   */
+  sortable?: boolean;
 }
 
 const {
   habits,
   entries,
+  carried = {},
   year,
   today,
   loading = false,
+  sortable = true,
 } = defineProps<HabitsBoardProps>();
 
 const emit = defineEmits<{
@@ -32,37 +50,8 @@ const emit = defineEmits<{
 /** The `xl` breakpoint, where two panels can share a row. */
 const isWide = useMediaQuery("(min-width: 1200px)");
 
-/**
- * The board, cut into rows. A `wide` habit takes one to itself, the rest pair up.
- * Below `xl` only one panel fits a row, so the flag makes no difference.
- */
-const rows = computed(() => {
-  if (!isWide.value) return habits.map((habit) => [habit]);
-
-  const laid: Habit[][] = [];
-  let row: Habit[] = [];
-
-  for (const habit of habits) {
-    if (habit.wide) {
-      if (row.length > 0) laid.push(row);
-
-      laid.push([habit]);
-      row = [];
-      continue;
-    }
-
-    row.push(habit);
-
-    if (row.length === 2) {
-      laid.push(row);
-      row = [];
-    }
-  }
-
-  if (row.length > 0) laid.push(row);
-
-  return laid;
-});
+/** The board as it is laid out on screen. `wide` is what pairs panels up. */
+const rows = computed(() => packRows(habits, isWide.value));
 
 const dragged = ref<Habit | null>(null);
 
@@ -70,18 +59,21 @@ const dragged = ref<Habit | null>(null);
 const aimed = ref<string | null>(null);
 
 /**
- * Where a drop would put the panel: the habit it lands in front of, `null` for
- * the very end, and how wide it will sit there.
- *
- * Each zone names the width outright rather than preserving the dragged panel's,
- * which is what gives a wide panel a way back to half a row.
+ * The board a drop lands on: the rows with the dragged panel lifted out. The
+ * panel stays on screen, faded, so what is aimed at and what is arranged are
+ * not the same board.
  */
-interface Landing {
-  before: number | null;
-  wide: boolean;
-  /** The panel the drop would come to rest beside, if any. */
-  partner: number | null;
-}
+const lifted = computed(() => liftPanel(rows.value, dragged.value?.id ?? null));
+
+/** Every zone and what dropping on it would mean. See `habitsBoard`. */
+const landings = computed(() =>
+  boardLandings(
+    rows.value,
+    lifted.value,
+    dragged.value?.id ?? null,
+    isWide.value,
+  ),
+);
 
 /**
  * Shared, so a habit with nothing logged keeps the same `values` prop from one
@@ -91,6 +83,8 @@ const NO_VALUES: Record<string, number> = Object.freeze({});
 
 const valuesOf = (habit: Habit) => entries[String(habit.id)] ?? NO_VALUES;
 
+const carriedOf = (habit: Habit) => carried[String(habit.id)] ?? NO_VALUES;
+
 /**
  * The drag image: a chip naming the habit, instead of the browser's snapshot of
  * the grip button.
@@ -99,12 +93,13 @@ const valuesOf = (habit: Habit) => entries[String(habit.id)] ?? NO_VALUES;
  * and a node Vue is asked for there does not exist until the tick after. The
  * browser photographs it once, so it waits off-screen and goes on the next frame.
  */
-const chipFor = (habit: Habit) => {
+const chipFor = (habit: Habit, floating = false) => {
   const chip = document.createElement("div");
 
   chip.textContent = habit.name;
   chip.style.cssText = `
-    position: fixed; top: -1000px; left: -1000px;
+    position: fixed; top: 0; left: 0; z-index: 60;
+    ${floating ? "pointer-events: none;" : "transform: translate(-1000px, -1000px);"}
     padding: 0.35rem 0.85rem 0.35rem 1.85rem;
     border: 1px solid ${habit.color};
     border-radius: 9999px;
@@ -129,7 +124,170 @@ const chipFor = (habit: Habit) => {
   return chip;
 };
 
+/**
+ * A drag being run by hand, for a finger or a pen.
+ *
+ * The browser's own drag and drop is a mouse affair: no `dragstart` ever
+ * arrives from a touch, so the board would sit there while the page scrolled
+ * underneath. Everything below is the same gesture driven from pointer events
+ * instead, which is why it reuses the zones, the landings and `drop()` whole
+ * rather than handing the board to a sorting library: those zones are not a
+ * list to reorder. They also say which panels share a row, and that is the
+ * thing being arranged.
+ */
+const touchId = ref<number | null>(null);
+
+/** The chip that follows the finger, standing in for the drag image. */
+let floatingChip: HTMLElement | null = null;
+
+/** Where the finger last was, so the edge scroll can re-aim without a move. */
+let pointer = { x: 0, y: 0 };
+let scrolling = 0;
+
+/**
+ * What actually scrolls. The layout keeps the page in a box of its own and the
+ * window never moves, so it is looked for rather than assumed.
+ */
+let scroller: Element | null = null;
+
+const scrollerOf = (from: Element | null) => {
+  for (let box = from; box; box = box.parentElement) {
+    if (
+      box.scrollHeight > box.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(box).overflowY)
+    ) {
+      return box;
+    }
+  }
+
+  return document.scrollingElement;
+};
+
+/** How close to the top or bottom of the window the board starts scrolling. */
+const EDGE = 96;
+
+/** How fast it scrolls there, at most, in pixels a frame. */
+const EDGE_SPEED = 16;
+
+const placeChip = () => {
+  // Above the finger rather than under it, where it would be covered.
+  if (floatingChip) {
+    floatingChip.style.transform = `translate(${pointer.x - 24}px, ${pointer.y - 44}px)`;
+  }
+};
+
+/**
+ * The zone under a point, by the name it writes to the DOM. `elementFromPoint`
+ * rather than the board's own geometry: the zones already know where they are.
+ */
+const zoneAt = (x: number, y: number) =>
+  document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-zone]")?.dataset
+    .zone ?? null;
+
+const aimAt = (x: number, y: number) => {
+  const zone = zoneAt(x, y);
+
+  // Off every zone: nothing is aimed at, so letting go leaves the board alone.
+  if (zone === null) aimed.value = null;
+  else aim(zone);
+};
+
+/**
+ * Scrolls the page while the finger is held near the top or the bottom of it.
+ * A year of habits is taller than a phone, and a finger cannot reach a row that
+ * is not on the screen.
+ */
+const edgeScroll = () => {
+  scrolling = requestAnimationFrame(edgeScroll);
+
+  const height = window.innerHeight;
+  let by = 0;
+
+  if (pointer.y < EDGE) by = -EDGE_SPEED * (1 - pointer.y / EDGE);
+  else if (pointer.y > height - EDGE) {
+    by = EDGE_SPEED * (1 - (height - pointer.y) / EDGE);
+  }
+
+  if (by === 0) return;
+
+  scroller?.scrollBy(0, by);
+
+  // The board has moved under a finger that has not: whatever is under it now
+  // is what a drop would land on.
+  aimAt(pointer.x, pointer.y);
+};
+
+const onPointerMove = (event: PointerEvent) => {
+  if (event.pointerId !== touchId.value) return;
+
+  pointer = { x: event.clientX, y: event.clientY };
+
+  placeChip();
+  aimAt(pointer.x, pointer.y);
+};
+
+const endTouch = () => {
+  window.removeEventListener("pointermove", onPointerMove);
+  window.removeEventListener("pointerup", onPointerUp);
+  window.removeEventListener("pointercancel", onPointerCancel);
+  cancelAnimationFrame(scrolling);
+
+  floatingChip?.remove();
+  floatingChip = null;
+  touchId.value = null;
+};
+
+function onPointerUp(event: PointerEvent) {
+  if (event.pointerId !== touchId.value) return;
+
+  endTouch();
+  drop();
+}
+
+function onPointerCancel(event: PointerEvent) {
+  if (event.pointerId !== touchId.value) return;
+
+  // A cancelled gesture is not a drop: the panel goes back where it was.
+  endTouch();
+  stop();
+}
+
+const grab = (event: PointerEvent, habit: Habit) => {
+  // The mouse has the browser's own drag, which draws a proper drag image and
+  // scrolls the page by itself.
+  if (event.pointerType === "mouse" || touchId.value !== null) return;
+
+  touchId.value = event.pointerId;
+  dragged.value = habit;
+  pointer = { x: event.clientX, y: event.clientY };
+  scroller = scrollerOf(event.target as Element | null);
+
+  floatingChip = chipFor(habit, true);
+  placeChip();
+
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+  window.addEventListener("pointercancel", onPointerCancel);
+
+  scrolling = requestAnimationFrame(edgeScroll);
+};
+
+// A page left mid-drag would otherwise keep its listeners and its chip.
+onBeforeUnmount(() => {
+  if (touchId.value !== null) endTouch();
+
+  resetViews();
+});
+
 const start = (event: DragEvent, habit: Habit) => {
+  // Android fires a native drag from a long press on a draggable element, on
+  // top of the one the finger has already begun. One gesture, one drag.
+  if (touchId.value !== null) {
+    event.preventDefault();
+
+    return;
+  }
+
   // Firefox abandons a drag whose `dragstart` set no data, though nothing reads
   // it back.
   event.dataTransfer?.setData("text/plain", String(habit.id));
@@ -151,6 +309,10 @@ const stop = () => {
   aimed.value = null;
 };
 
+// `aim` and `drop` are both used by the touch handlers above and declared below
+// them. That is fine: nothing up there runs during setup, only once a finger is
+// actually on a grip.
+
 // `dragover` fires for every pointer move, and nearly all of them land on the
 // zone that is already aimed at.
 const aim = (zone: string) => {
@@ -159,86 +321,16 @@ const aim = (zone: string) => {
   aimed.value = zone;
 };
 
-/** The habit that follows each one in the running order, for the trailing zones. */
-const nextIds = computed(() => {
-  const map = new Map<number, number | null>();
-
-  habits.forEach((habit, index) =>
-    map.set(habit.id, habits[index + 1]?.id ?? null),
-  );
-
-  return map;
-});
-
-/** Below `xl` a panel owns its row regardless, so its width is left alone. */
-const ownRow = computed(() =>
-  isWide.value ? true : (dragged.value?.wide ?? false),
-);
-
-/**
- * Every zone on the board and what dropping on it would mean, under the keys the
- * template names them by.
- */
-const landings = computed(() => {
-  const map = new Map<string, Landing>();
-  const own = ownRow.value;
-
-  rows.value.forEach((row, index) => {
-    map.set(`row-${index}`, { before: row[0].id, wide: own, partner: null });
-
-    row.forEach((habit, position) => {
-      map.set(`share-${habit.id}`, {
-        before: habit.id,
-        wide: false,
-        partner: habit.id,
-      });
-
-      if (position === row.length - 1) {
-        map.set(`end-${index}`, {
-          before: nextIds.value.get(habit.id) ?? null,
-          wide: false,
-          partner: habit.id,
-        });
-      }
-    });
-  });
-
-  map.set("row-last", { before: null, wide: own, partner: null });
-
-  return map;
-});
+const settled = (arranged: Habit[]) => sameArrangement(arranged, habits);
 
 /** The board as it would stand if the drag ended on this zone. */
-const arrangeWith = (before: number | null, wide: boolean) => {
+const arrangeWith = (landing: BoardLanding) => {
   const moving = dragged.value;
 
-  if (!moving) return habits;
-
-  // The panel anchors the zones against it, but is filtered out of `rest` below,
-  // so the lookup would fail and sweep it to the end of the board. Name the slot
-  // by whatever follows instead.
-  const anchor =
-    before === moving.id ? (nextIds.value.get(moving.id) ?? null) : before;
-
-  const rest = habits.filter((habit) => habit.id !== moving.id);
-  const at =
-    anchor === null
-      ? rest.length
-      : rest.findIndex((habit) => habit.id === anchor);
-
-  const arranged = [...rest];
-
-  arranged.splice(at === -1 ? rest.length : at, 0, { ...moving, wide });
-
-  return arranged;
+  return moving
+    ? applyLanding(lifted.value, landing, moving, isWide.value)
+    : habits;
 };
-
-/** Whether an arrangement is the one already on screen. */
-const settled = (arranged: Habit[]) =>
-  arranged.every(
-    (habit, index) =>
-      habit.id === habits[index].id && habit.wide === habits[index].wide,
-  );
 
 /**
  * The zones that would put the panel back where it already is. Every panel
@@ -252,7 +344,7 @@ const unchangedZones = computed(() => {
   if (!dragged.value) return idle;
 
   for (const [zone, landing] of landings.value) {
-    if (settled(arrangeWith(landing.before, landing.wide))) idle.add(zone);
+    if (settled(arrangeWith(landing))) idle.add(zone);
   }
 
   return idle;
@@ -262,10 +354,7 @@ const drop = () => {
   const landing = aimed.value ? landings.value.get(aimed.value) : undefined;
 
   // Before `stop()`, which is what clears `dragged` out from under `arrangeWith`.
-  const arranged =
-    dragged.value && landing
-      ? arrangeWith(landing.before, landing.wide)
-      : habits;
+  const arranged = dragged.value && landing ? arrangeWith(landing) : habits;
 
   stop();
 
@@ -273,15 +362,37 @@ const drop = () => {
   if (!settled(arranged)) emit("arrange", arranged);
 };
 
-/** The panel an aimed seam would land beside. It is outlined, to show the pairing. */
-const partner = computed(() =>
+/** What the zone currently aimed at would do, or null between zones. */
+const aiming = computed(() =>
   dragged.value && aimed.value
-    ? (landings.value.get(aimed.value)?.partner ?? null)
+    ? (landings.value.get(aimed.value) ?? null)
     : null,
 );
 
-const partnerColor = (habit: Habit) =>
-  partner.value === habit.id ? dragged.value?.color : undefined;
+/**
+ * The outline each panel wears while a seam is aimed at: the dragged habit's own
+ * colour around the one it would pair with, and a plain one around the one that
+ * would be pushed into a row of its own to make space.
+ */
+const outlineOf = (habit: Habit) => {
+  if (aiming.value?.partner === habit.id) return dragged.value?.color;
+  if (aiming.value?.bumped === habit.id) return "var(--color-accent)";
+
+  return undefined;
+};
+
+/**
+ * Which half of the row a seam would give the panel, for the pill's bars. A
+ * seam is a caret, so the middle of a full row hands over the right-hand half
+ * while the same seam one panel along hands over the left: only the landing
+ * knows which, and drawing it from the zone's position used to get it wrong.
+ */
+const layoutOf = (zone: string) => landings.value.get(zone)?.side ?? "left";
+
+/** The panel a drop would move out of the way, so the pill can name it. */
+const bumpedName = computed(
+  () => habits.find((habit) => habit.id === aiming.value?.bumped)?.name ?? "",
+);
 </script>
 
 <template>
@@ -294,7 +405,9 @@ const partnerColor = (habit: Habit) =>
     >
       <!-- Straddling the gap above the row: the panel arrives as a row of its own. -->
       <HabitsDropZone
+        v-if="sortable"
         class="inset-x-0 top-0 -mt-2"
+        :zone="`row-${index}`"
         orientation="row"
         layout="full"
         :active="!!dragged"
@@ -311,18 +424,23 @@ const partnerColor = (habit: Habit) =>
         :key="habit.id"
         class="relative min-w-0 flex-1"
       >
-        <!-- Beside every panel, not only between two: this is the way back from
-             a whole row to half of one. -->
+        <!-- Beside every panel, not only between two: this is the way back
+             from a whole row to half of one. Inset top and bottom so it does
+             not reach into the bands above and below, which are the other
+             thing being aimed at. -->
         <HabitsDropZone
-          class="top-0 -left-4 h-full"
+          v-if="sortable && landings.has(`share-${habit.id}`)"
+          class="top-4 -left-4 h-[calc(100%-2rem)]"
+          :zone="`share-${habit.id}`"
           orientation="seam"
-          layout="left"
+          :layout="layoutOf(`share-${habit.id}`)"
           wide-only
           :active="!!dragged"
           :aimed="aimed === `share-${habit.id}`"
           :unchanged="unchangedZones.has(`share-${habit.id}`)"
           :color="dragged?.color ?? ''"
           :label="$t('habits.drop.share_row')"
+          :bumped="aimed === `share-${habit.id}` ? bumpedName : ''"
           @aim="aim(`share-${habit.id}`)"
           @drop="drop"
         />
@@ -330,16 +448,22 @@ const partnerColor = (habit: Habit) =>
         <!-- And down the right edge of the last one, so a row can be joined
              from that side too. -->
         <HabitsDropZone
-          v-if="position === row.length - 1"
-          class="top-0 -right-4 h-full"
+          v-if="
+            sortable &&
+            position === row.length - 1 &&
+            landings.has(`end-${index}`)
+          "
+          class="top-4 -right-4 h-[calc(100%-2rem)]"
+          :zone="`end-${index}`"
           orientation="seam"
-          layout="right"
+          :layout="layoutOf(`end-${index}`)"
           wide-only
           :active="!!dragged"
           :aimed="aimed === `end-${index}`"
           :unchanged="unchangedZones.has(`end-${index}`)"
           :color="dragged?.color ?? ''"
           :label="$t('habits.drop.share_row')"
+          :bumped="aimed === `end-${index}` ? bumpedName : ''"
           @aim="aim(`end-${index}`)"
           @drop="drop"
         />
@@ -348,21 +472,25 @@ const partnerColor = (habit: Habit) =>
           :habit="habit"
           :year="year"
           :values="valuesOf(habit)"
+          :carried="carriedOf(habit)"
           :today="today"
           :loading="loading"
           :dragging="dragged?.id === habit.id"
-          :outline="partnerColor(habit)"
+          :outline="outlineOf(habit)"
+          :sortable="sortable"
           @edit="emit('edit', habit)"
           @select="emit('select', habit, $event)"
           @dragstart="start($event, habit)"
           @dragend="stop"
+          @grab="grab($event, habit)"
         />
       </div>
 
       <!-- A row of its own at the very bottom, below the last row. -->
       <HabitsDropZone
-        v-if="index === rows.length - 1"
+        v-if="sortable && index === rows.length - 1"
         class="inset-x-0 top-full mt-2"
+        zone="row-last"
         orientation="row"
         layout="full"
         :active="!!dragged"

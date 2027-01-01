@@ -54,6 +54,13 @@
   --color-dark-hover: #424649;
   --color-dark-active: #4d5154;
 
+  /*
+   * The same two as text. The solid shades are made to carry white on top of
+   * them; written on a dark card they all but disappear.
+   */
+  --color-success-bright: #5fd6a0;
+  --color-danger-bright: #ff8a94;
+
   /* Subtle backgrounds/borders used by alerts and toasts */
   --color-info-subtle: #cff4fc;
   --color-info-border-subtle: #9eeaf9;
@@ -134,6 +141,34 @@
   /* A record being set right now: the trophy catches the light. Slower than
      the flame, and off its period, so the two never fall into step. */
   --animate-sparkle: sparkle 2.3s ease-in-out infinite;
+
+  /* The year in review. A tile arriving, a line arriving, and the bar at the
+     top running out: its length is the time a page gets, set where it is used. */
+  --animate-tile: tile-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) backwards;
+
+  @keyframes tile-in {
+    from {
+      opacity: 0;
+      transform: scale(0.2);
+    }
+  }
+
+  --animate-rise: rise-in 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(1.2em);
+    }
+  }
+
+  --animate-story: story-fill linear forwards;
+
+  @keyframes story-fill {
+    from {
+      transform: scaleX(0);
+    }
+  }
 
   @keyframes sparkle {
     0%,

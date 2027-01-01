@@ -1,5 +1,12 @@
 {
   "general": {
+    "calendar": {
+      "previous": "Back",
+      "next": "Forward",
+      "from_days": "Choose a month",
+      "from_months": "Choose a year",
+      "from_years": "Back to the days"
+    },
     "back": "Back",
     "error": "Error",
     "more": "More...",
@@ -283,7 +290,8 @@
     "drop": {
       "own_row": "A row of its own",
       "share_row": "Share this row",
-      "unchanged": "Already here"
+      "unchanged": "Already here",
+      "bumps": "Share the row, {name} moves out"
     },
     "toggle": "Fold away",
     "empty": "No habits yet. Create one and every day of the year gets a square to fill.",
@@ -324,7 +332,7 @@
       "current": "Current streak: {count} days",
       "streak": "Longest streak: {count} days",
       "record": "Longest streak: {count} days, and it is the one running now",
-      "total": "{total} {unit} in total",
+      "total": "Σ {total} {unit}",
       "rest_days": "Rest days: {days}",
       "latest": "Last measured on {date}",
       "week_average": "Average of the week of {date}: {value} {unit} from {count} readings",
@@ -338,7 +346,90 @@
       "streak_measure": "Best run: {count} readings closing on the target",
       "record_measure": "Best run: {count} readings closing on the target, and it is the one going now",
       "closer": "{delta} {unit} over {year}, closer to the target",
-      "further": "{delta} {unit} over {year}, further from the target"
+      "further": "{delta} {unit} over {year}, further from the target",
+      "goal_since": "This goal has applied since {date}. Earlier days still count against the goal that applied then.",
+      "label_latest": "Current",
+      "label_streak": "Streak",
+      "label_record": "Best",
+      "label_done": "Reached"
+    },
+    "year_recap": {
+      "open": "Look back",
+      "open_title": "Look back on {year}",
+      "empty": "Nothing has been logged in {year} yet.",
+      "label": "{year} in review",
+      "close": "Close",
+      "pause": "Pause",
+      "play": "Resume",
+      "previous": "Back",
+      "next": "Next",
+      "position": "Page {at} of {count}",
+      "intro": "Your year, day by day.",
+      "intro_habits": "{count} habit was part of it. | {count} habits were part of it.",
+      "active_kicker": "You showed up on",
+      "active_unit": "day | days",
+      "active_of": "out of {count}",
+      "active_perfect": "On {count} day you met every goal. | On {count} days you met every goal.",
+      "top_kicker": "Your number one",
+      "top_done": "Reached {count} time | Reached {count} times",
+      "totals_kicker": "All added up",
+      "totals_best": "Record: {value} on {date}",
+      "run_kicker": "Your longest streak",
+      "run_unit": "day in a row | days in a row",
+      "run_span": "{from} to {to}",
+      "month_kicker": "Your strongest month",
+      "month_done": "{count} daily goal reached | {count} daily goals reached",
+      "month_logged": "{count} entry | {count} entries",
+      "weekday": "Your strongest weekday: {day}",
+      "measure_from": "Start",
+      "measure_to": "End",
+      "measure_closer": "{delta} {unit} closer to your target of {goal} {unit}",
+      "measure_moved": "{count} readings",
+      "compare_kicker": "And the year before?",
+      "compare_done": "Daily goals",
+      "compare_active": "Active days",
+      "compare_perfect": "Perfect days",
+      "character_kicker": "Your year was",
+      "summary": "My {year}",
+      "summary_active": "active days",
+      "summary_done": "daily goals",
+      "summary_run": "day streak",
+      "summary_perfect": "perfect days",
+      "summary_logged": "entries",
+      "share": "Share",
+      "save": "Save image",
+      "share_failed": "The image could not be created.",
+      "replay": "Replay",
+      "characters": {
+        "machine": {
+          "name": "The machine",
+          "text": "Hardly a day went by without you delivering."
+        },
+        "marathon": {
+          "name": "The long haul",
+          "text": "Once you are on it, you stay on it."
+        },
+        "comeback": {
+          "name": "The comeback",
+          "text": "You were gone and you came back. That is the harder part."
+        },
+        "weekend": {
+          "name": "The weekend",
+          "text": "While others sleep in, you get going."
+        },
+        "finisher": {
+          "name": "The strong finish",
+          "text": "Your second half left the first one standing."
+        },
+        "explorer": {
+          "name": "The expedition",
+          "text": "You tried a lot of things, and made room for them."
+        },
+        "steady": {
+          "name": "The steady beat",
+          "text": "No fireworks, just a rhythm. That is how habits are made."
+        }
+      }
     },
     "recap": {
       "title": "Your week",
@@ -367,6 +458,15 @@
       "resume": "Let's go"
     },
     "day": {
+      "as_of": "Last reading, {date}",
+      "last": "Last: {value}",
+      "repeat": "Log as unchanged",
+      "repeat_value": "Log as unchanged: {value}",
+      "log": "Log",
+      "done": "Done",
+      "previous_week": "Previous week",
+      "next_week": "Next week",
+      "logged": "logged",
       "add": "Add {step}",
       "subtract": "Subtract {step}",
       "exact_value": "Exact value",
@@ -391,7 +491,7 @@
       "color": "Colour",
       "rest_days": "Rest days",
       "rest_days_hint": "Weekdays the goal is not asked for. They neither break a streak nor count towards one.",
-      "archived": "Archived: hidden from the quick-add list",
+      "archived": "Archived: out of the quick rows, kept in the archive",
       "delete": "Delete",
       "delete_confirm": "Really delete?",
       "kind": "What is this?",
@@ -403,7 +503,13 @@
       "name_placeholder_measure": "Weight",
       "unit_placeholder_measure": "kg",
       "name_invalid": "Give the habit a name.",
-      "number_invalid": "Enter a number between {min} and {max}."
+      "number_invalid": "Enter a number between {min} and {max}.",
+      "goal_scope": "And the days so far?",
+      "goal_scope_future": "From today",
+      "goal_scope_future_hint": "Earlier days keep the old goal. Your streak survives.",
+      "goal_scope_all": "Retroactively",
+      "goal_scope_all_hint": "Every day is judged again. May cost the streak.",
+      "more": "More settings"
     },
     "errors": {
       "name_invalid": "Please give the habit a name of at most 40 characters.",
@@ -428,11 +534,22 @@
       "no_reading": "No reading yet",
       "week_average": "Weekly average: {value} {unit}",
       "readings": "Readings",
-      "weekly": "Weekly average",
+      "weekly": "Ø week",
       "projected": "At this rate",
       "carried": "As measured on {date}",
       "before": "Before the first measurement, on {date}",
-      "between": "On the way from {from} to {to}"
-    }
+      "between": "On the way from {from} to {to}",
+      "range_year": "Year",
+      "range_month": "Month",
+      "range_week": "Week",
+      "earlier": "Earlier",
+      "later": "Later"
+    },
+    "tabs": {
+      "active": "Active",
+      "archived": "Archive"
+    },
+    "all_archived": "Every habit is archived. The archive is where to look at them, or bring one back.",
+    "goal_then": "goal at the time"
   }
 }

@@ -45,12 +45,37 @@ const MAX_VALUE = 1_000_000_000;
 const pending = ref(false);
 const confirmingDelete = ref(false);
 
+/**
+ * Whether the settings below the fold are open.
+ *
+ * Nearly every visit to this dialog is to change a name or a goal. The
+ * ceiling, the quick step, the days off, the colour and what kind of habit
+ * this is at all are set once and then left alone. They are all still here,
+ * one tap away, and shut again on every opening.
+ */
+const showMore = ref(false);
+
+/**
+ * What a changed goal should do to the days already behind it.
+ *
+ * "future" writes the old goal down and goes on judging those days by it, so a
+ * bar raised today cannot cost a run that was earned under the old one. "all"
+ * is the other answer to the same question: the goal was wrong rather than
+ * outgrown, and every day there has ever been is to be read against the new one.
+ */
+const goalScope = ref<"future" | "all">("future");
+
+const GOAL_SCOPES = ["future", "all"] as const;
+
 // Reset on every opening: the same dialog serves "new" and "edit", and a
 // leftover name from the previous habit would be worse than an empty field.
 watch(show, (open) => {
   if (!open) return;
 
   confirmingDelete.value = false;
+  showMore.value = false;
+  // The answer that cannot cost a run is the one the dialog opens on.
+  goalScope.value = "future";
 
   Object.assign(form, {
     kind: habit?.kind ?? "goal",
@@ -109,12 +134,47 @@ const stepState = computed(() =>
 const hasMax = computed(() => form.goalMax.trim().length > 0);
 
 const maxState = computed(() => {
-  if (!hasMax.value) return null;
+  // A measurement has no zone, and no field to correct a bad one in.
+  if (!hasMax.value || isMeasure.value) return null;
 
   return (
     isPositive(form.goalMax) &&
     parseDecimal(form.goalMax) >= parseDecimal(form.goal)
   );
+});
+
+/**
+ * Whether a setting below the fold is what keeps the form from being saved.
+ *
+ * Raising a goal past the top of its zone is enough to do it, and that is typed
+ * above the fold. Shut, all there would be to see is a save button that does
+ * nothing. A goal still being typed does not count: there is nothing to compare
+ * the top of the zone with yet.
+ */
+const foldInvalid = computed(
+  () =>
+    !isPositive(form.step) ||
+    (isPositive(form.goal) && maxState.value === false),
+);
+
+watch(foldInvalid, (invalid) => {
+  if (invalid) showMore.value = true;
+});
+
+/**
+ * Whether this edit moves the goal of a habit that already has days behind it.
+ *
+ * Only then is there a question to ask: a new habit has nothing to re-judge,
+ * and a measurement's goal is a target to steer towards rather than a bar a day
+ * either clears or does not.
+ */
+const goalMoved = computed(() => {
+  if (!habit || habit.kind === "measure" || isMeasure.value) return false;
+  if (!isPositive(form.goal) || maxState.value === false) return false;
+
+  const max = hasMax.value ? parseDecimal(form.goalMax) : null;
+
+  return parseDecimal(form.goal) !== habit.goal || max !== habit.goalMax;
 });
 
 /** What the number fields ask for, spelled out for the tooltip. */
@@ -154,8 +214,12 @@ const submit = () => {
     goal: parseDecimal(form.goal),
     // Null, not an empty string: null is how the backend is told to take an
     // upper bound off again.
-    goalMax: hasMax.value ? parseDecimal(form.goalMax) : null,
+    goalMax:
+      hasMax.value && !isMeasure.value ? parseDecimal(form.goalMax) : null,
     step: parseDecimal(form.step),
+    // Ignored by the backend unless the goal actually moved, so it can be sent
+    // every time without the form having to decide whether it matters.
+    goalScope: goalScope.value,
   };
   const request = habit ? api.update(habit.id, payload) : api.create(payload);
 
@@ -205,7 +269,7 @@ const remove = () => {
     <form class="flex flex-col gap-3" @submit.prevent="submit">
       <!-- The one choice that decides what the card becomes: a year of squares,
            or a line. Everything below reads slightly differently for each. -->
-      <UiFormGroup :label="$t('habits.form.kind')">
+      <UiFormGroup v-if="!habit" :label="$t('habits.form.kind')">
         <div class="grid gap-2 sm:grid-cols-2">
           <UiButton
             v-for="option in KINDS"
@@ -292,85 +356,167 @@ const remove = () => {
         </UiFormGroup>
       </div>
 
-      <!-- A goal with a ceiling: 120 to 140 grams of protein, where 200 is
-           not a better day than 130. Left empty it is the ordinary goal, where
-           more is always better, which is most of them. A measurement has a
-           target to move towards rather than a bar to clear, so it has none. -->
-      <UiFormGroup
-        v-if="!isMeasure"
-        label-for="habit-goal-max"
-        :label="$t('habits.form.goal_max')"
-      >
-        <UiInput
-          id="habit-goal-max"
-          v-model="form.goalMax"
-          type="text"
-          inputmode="decimal"
-          :placeholder="$t('habits.form.goal_max_placeholder')"
-          :state="maxState"
-          :error="$t('habits.form.goal_max_invalid')"
-        />
-        <p class="mt-1 mb-0 text-sm text-accent">
-          {{ $t("habits.form.goal_max_hint") }}
-        </p>
-      </UiFormGroup>
-
-      <UiFormGroup label-for="habit-step" :label="$t('habits.form.step')">
-        <UiInput
-          id="habit-step"
-          v-model="form.step"
-          type="text"
-          inputmode="decimal"
-          :state="stepState"
-          :error="numberError"
-        />
-        <p class="mt-1 mb-0 text-sm text-accent">
-          {{ $t("habits.form.step_hint") }}
-        </p>
-      </UiFormGroup>
-
-      <!-- The days the goal is not asked on. A standing arrangement rather
-           than a date at a time: "no running on Sundays" is a rule, and one
-           kept as a rule needs no upkeep as the weeks go by. A measurement is
-           not owed on any given day to begin with, so it has none. -->
-      <UiFormGroup v-if="!isMeasure" :label="$t('habits.form.rest_days')">
-        <div class="flex flex-wrap gap-1">
+      <!-- Raising the bar should not unmake the days that cleared the old
+           one, so the dialog asks rather than deciding. Only shown when the
+           goal has actually been moved on an existing habit: otherwise there is
+           nothing behind it to re-judge. -->
+      <UiFormGroup v-if="goalMoved" :label="$t('habits.form.goal_scope')">
+        <div class="grid gap-2 sm:grid-cols-2">
           <UiButton
-            v-for="day in WEEK"
-            :key="day"
+            v-for="option in GOAL_SCOPES"
+            :key="option"
             variant="secondary"
-            size="sm"
-            :active="form.restDays.includes(day)"
-            class="w-11"
-            @click="toggleRestDay(day)"
+            :active="goalScope === option"
+            class="flex flex-col items-start gap-0.5 text-left"
+            @click="goalScope = option"
           >
-            {{ $t(`habits.weekdays.${day}`) }}
+            <span class="flex items-center gap-2">
+              <iconify-icon
+                :icon="
+                  option === 'future'
+                    ? 'fa6-solid:arrow-up-right-dots'
+                    : 'fa6-solid:rotate-left'
+                "
+              />
+              {{ $t(`habits.form.goal_scope_${option}`) }}
+            </span>
+            <span class="text-sm opacity-75">
+              {{ $t(`habits.form.goal_scope_${option}_hint`) }}
+            </span>
           </UiButton>
         </div>
-        <p class="mt-1 mb-0 text-sm text-accent">
-          {{ $t("habits.form.rest_days_hint") }}
-        </p>
       </UiFormGroup>
 
-      <UiFormGroup :label="$t('habits.form.color')">
-        <div class="flex flex-wrap gap-2">
-          <button
-            v-for="option in colors"
-            :key="option"
-            type="button"
-            class="size-8 cursor-pointer rounded-md transition-transform duration-100 hover:scale-110"
-            :class="[
-              FOCUS_RING,
-              form.color === option &&
-                'ring-2 ring-light ring-offset-2 ring-offset-surface',
-            ]"
-            :style="{ backgroundColor: option }"
-            :aria-label="option"
-            :aria-pressed="form.color === option"
-            @click="form.color = option"
-          />
+      <!-- The fold. Nearly every visit here is to change a name or a goal;
+           everything below this line is set once and then left alone, and
+           nine fields in a column make the two that are wanted hard to find.
+           Shut again on every opening. -->
+      <button
+        type="button"
+        class="flex cursor-pointer items-center gap-2 self-start text-sm text-accent transition-colors duration-150 hover:text-light"
+        :aria-expanded="showMore"
+        @click="showMore = foldInvalid || !showMore"
+      >
+        <iconify-icon
+          icon="fa6-solid:chevron-right"
+          class="transition-transform duration-300 ease-in-out"
+          :style="{ transform: showMore ? 'rotate(90deg)' : 'rotate(0deg)' }"
+        />
+        {{ $t("habits.form.more") }}
+      </button>
+
+      <UiCollapse v-model="showMore">
+        <div class="flex flex-col gap-3 pt-1">
+          <!-- Still changeable, but out of the way: a habit that has been
+               kept for months is rarely a different kind of thing than it was. -->
+          <UiFormGroup v-if="habit" :label="$t('habits.form.kind')">
+            <div class="grid gap-2 sm:grid-cols-2">
+              <UiButton
+                v-for="option in KINDS"
+                :key="option"
+                variant="secondary"
+                :active="form.kind === option"
+                class="flex flex-col items-start gap-0.5 text-left"
+                @click="form.kind = option"
+              >
+                <span class="flex items-center gap-2">
+                  <iconify-icon
+                    :icon="
+                      option === 'goal'
+                        ? 'fa6-solid:table-cells'
+                        : 'fa6-solid:chart-line'
+                    "
+                  />
+                  {{ $t(`habits.form.kind_${option}`) }}
+                </span>
+                <span class="text-sm opacity-75">
+                  {{ $t(`habits.form.kind_${option}_hint`) }}
+                </span>
+              </UiButton>
+            </div>
+          </UiFormGroup>
+
+          <!-- A goal with a ceiling: 120 to 140 grams of protein, where 200 is
+               not a better day than 130. Left empty it is the ordinary goal, where
+               more is always better, which is most of them. A measurement has a
+               target to move towards rather than a bar to clear, so it has none. -->
+          <UiFormGroup
+            v-if="!isMeasure"
+            label-for="habit-goal-max"
+            :label="$t('habits.form.goal_max')"
+          >
+            <UiInput
+              id="habit-goal-max"
+              v-model="form.goalMax"
+              type="text"
+              inputmode="decimal"
+              :placeholder="$t('habits.form.goal_max_placeholder')"
+              :state="maxState"
+              :error="$t('habits.form.goal_max_invalid')"
+            />
+            <p class="mt-1 mb-0 text-sm text-accent">
+              {{ $t("habits.form.goal_max_hint") }}
+            </p>
+          </UiFormGroup>
+
+          <UiFormGroup label-for="habit-step" :label="$t('habits.form.step')">
+            <UiInput
+              id="habit-step"
+              v-model="form.step"
+              type="text"
+              inputmode="decimal"
+              :state="stepState"
+              :error="numberError"
+            />
+            <p class="mt-1 mb-0 text-sm text-accent">
+              {{ $t("habits.form.step_hint") }}
+            </p>
+          </UiFormGroup>
+
+          <!-- The days the goal is not asked on. A standing arrangement rather
+               than a date at a time: "no running on Sundays" is a rule, and one
+               kept as a rule needs no upkeep as the weeks go by. A measurement is
+               not owed on any given day to begin with, so it has none. -->
+          <UiFormGroup v-if="!isMeasure" :label="$t('habits.form.rest_days')">
+            <div class="flex flex-wrap gap-1">
+              <UiButton
+                v-for="day in WEEK"
+                :key="day"
+                variant="secondary"
+                size="sm"
+                :active="form.restDays.includes(day)"
+                class="w-11"
+                @click="toggleRestDay(day)"
+              >
+                {{ $t(`habits.weekdays.${day}`) }}
+              </UiButton>
+            </div>
+            <p class="mt-1 mb-0 text-sm text-accent">
+              {{ $t("habits.form.rest_days_hint") }}
+            </p>
+          </UiFormGroup>
+
+          <UiFormGroup :label="$t('habits.form.color')">
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="option in colors"
+                :key="option"
+                type="button"
+                class="size-8 cursor-pointer rounded-md transition-transform duration-100 hover:scale-110"
+                :class="[
+                  FOCUS_RING,
+                  form.color === option &&
+                    'ring-2 ring-light ring-offset-2 ring-offset-surface',
+                ]"
+                :style="{ backgroundColor: option }"
+                :aria-label="option"
+                :aria-pressed="form.color === option"
+                @click="form.color = option"
+              />
+            </div>
+          </UiFormGroup>
         </div>
-      </UiFormGroup>
+      </UiCollapse>
 
       <label v-if="habit" class="flex items-center gap-2">
         <input v-model="form.archived" type="checkbox" class="size-4" />

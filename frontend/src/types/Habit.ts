@@ -13,6 +13,21 @@ export interface HabitStreak {
  */
 export type HabitKind = "goal" | "measure";
 
+/**
+ * What a habit's goal was, from `since` on. It holds until the next period
+ * starts, and the last one is the goal as it stands today.
+ *
+ * Only habits whose goal has actually been moved have any of these: raising the
+ * bar writes a period rather than re-judging every day there has ever been, so
+ * the run built under the old goal survives the change.
+ */
+export interface HabitGoalPeriod {
+  /** "YYYY-MM-DD", the first day this goal applied. */
+  since: string;
+  goal: number;
+  goalMax: number | null;
+}
+
 export interface Habit {
   id: number;
   kind: HabitKind;
@@ -27,6 +42,11 @@ export interface Habit {
    * as 100 g does.
    */
   goalMax: number | null;
+  /**
+   * Every goal this habit has had, oldest first, ending in the one above.
+   * Empty for a habit that has only ever had the one, which is most of them.
+   */
+  goals: HabitGoalPeriod[];
   /** How much one tap on the quick-add button adds. */
   step: number;
   /** Hex colour the year grid is painted in. */
@@ -53,6 +73,9 @@ export interface HabitDay {
   date: string | null;
   value: number;
   level: number;
+  /** The goal this day was actually measured against, which may not be today's. */
+  goal: number;
+  goalMax: number | null;
   /** Marked as a day off: the goal was not asked for. */
   rest: boolean;
   /** Past the top of the goal zone. Full, but not met. */
@@ -121,4 +144,57 @@ export interface HabitRecap {
   habits: HabitRecapEntry[];
   totals: HabitRecapTotals;
   previousTotals: HabitRecapTotals;
+}
+
+/** Goal-days met and asked for, and days logged, in one month or weekday. */
+export interface HabitYearBucket {
+  done: number;
+  possible: number;
+  logged: number;
+}
+
+/** What kind of year it was. Each of them has a name and a line of its own. */
+export type HabitYearCharacter =
+  | "machine"
+  | "marathon"
+  | "comeback"
+  | "weekend"
+  | "finisher"
+  | "explorer"
+  | "steady";
+
+/** One habit's share of a year. As in the weekly recap, null is "no answer". */
+export interface HabitYearEntry extends Omit<Habit, "streak"> {
+  logged: number;
+  /** A measurement's readings. Empty for a daily goal, which has too many. */
+  values: Record<string, number>;
+  done: number | null;
+  /** Days it was asked for. Counted from when it was begun, not from January. */
+  possible: number;
+  total: number | null;
+  /** Its biggest day. Null where more is not better. */
+  best: { date: string; value: number } | null;
+  /** The longest run inside the year. */
+  run: { days: number; start: string; end: string } | null;
+  /** Measure only: where it came into the year, and where it stands. */
+  first: number | null;
+  latest: number | null;
+  delta: number | null;
+  closed: number | null;
+}
+
+/** A year looked back on. There for every year that has ended, at any time. */
+export interface HabitYearRecap {
+  year: number;
+  days: number;
+  /** One level per day from the first of January, 0 (nothing) to 5 (all met). */
+  levels: number[];
+  months: HabitYearBucket[];
+  /** Monday first. */
+  weekdays: HabitYearBucket[];
+  habits: HabitYearEntry[];
+  totals: HabitRecapTotals;
+  /** The year before. Null when nothing was logged in it. */
+  previous: HabitRecapTotals | null;
+  character: HabitYearCharacter;
 }

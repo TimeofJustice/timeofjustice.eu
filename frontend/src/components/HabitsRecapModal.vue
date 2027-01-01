@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { toIsoDate } from "@composables/calendar";
 import {
   formatNumber,
-  goalLabel,
+  goalOn,
+  goalRange,
   isOver,
   isRestDay,
   levelColor,
   levelOf,
   OVER_RING,
   restRing,
-  toIsoDate,
 } from "@composables/habits";
 import type { HabitRecap, HabitRecapEntry } from "@/types/Habit.ts";
 
@@ -84,8 +85,8 @@ const signed = (delta: number) => `${delta > 0 ? "+" : ""}${format(delta)}`;
 
 /** The colour a change gets wherever more of it is simply better. */
 const trendClass = (delta: number) => {
-  if (delta > 0) return "text-success";
-  if (delta < 0) return "text-danger";
+  if (delta > 0) return "text-success-bright";
+  if (delta < 0) return "text-danger-bright";
 
   return "text-accent";
 };
@@ -145,13 +146,18 @@ const strip = (habit: HabitRecapEntry) => {
 
     const date = toIsoDate(day);
     const value = habit.values[date] ?? 0;
+    // The goal of that day, which a span straddling a raised bar does not share
+    // with today.
+    const { goal, goalMax } = goalOn(habit, date);
 
     return {
       date,
       value,
+      goal,
+      goalMax,
       rest: isRestDay(date, habit.restDays),
-      over: isOver(value, habit.goalMax),
-      color: levelColor(habit.color, levelOf(value, habit.goal)),
+      over: isOver(value, goalMax),
+      color: levelColor(habit.color, levelOf(value, goal)),
     };
   });
 };
@@ -163,19 +169,22 @@ const ring = (habit: HabitRecapEntry) => restRing(habit.color);
 const askedDays = (habit: HabitRecapEntry) =>
   strip(habit).filter((day) => !day.rest).length;
 
-const dayTitle = (habit: HabitRecapEntry, date: string, value: number) =>
-  i18n.t("habits.grid.day_title", {
+const dayTitle = (habit: HabitRecapEntry, date: string, value: number) => {
+  const { goal, goalMax } = goalOn(habit, date);
+
+  return i18n.t("habits.grid.day_title", {
     date: shortDate(date),
     value: format(value),
-    goal: goalLabel(habit, i18n.locale.value),
+    goal: goalRange(goal, goalMax, i18n.locale.value),
     unit: habit.unit,
   });
+};
 
 /** Progress towards a target, where the target decides which way is forwards. */
 const measureClass = (closed: number | null) => {
   if (closed === null || closed === 0) return "text-accent";
 
-  return closed > 0 ? "text-success" : "text-danger";
+  return closed > 0 ? "text-success-bright" : "text-danger-bright";
 };
 </script>
 
@@ -195,7 +204,7 @@ const measureClass = (closed: number | null) => {
     <template #header>
       <div class="flex min-w-0 items-center gap-3">
         <span
-          class="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/20 text-success"
+          class="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/20 text-success-bright"
         >
           <iconify-icon
             :icon="

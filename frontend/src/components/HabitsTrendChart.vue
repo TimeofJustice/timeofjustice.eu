@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { Line } from "vue-chartjs";
 import {
@@ -18,17 +26,21 @@ import {
   type InteractionModeFunction,
   type Plugin,
   type ScriptableContext,
+  type TooltipModel,
 } from "chart.js";
 import { getRelativePosition } from "chart.js/helpers";
 import {
   formatNumber,
   gridHeight,
+  lastLiveDay,
   mondayOf,
   roundValue,
-  toIsoDate,
   weeklyAverages,
+  weekdayOf,
+  yearDays,
 } from "@composables/habits";
 import { useMediaQuery } from "@composables/mediaQuery";
+import type { UiTooltipSpot } from "@components/ui/UiTooltip.vue";
 import type { Habit } from "@/types/Habit.ts";
 
 // Only the pieces a line chart needs; the rest of chart.js stays out of the bundle.
@@ -124,6 +136,19 @@ interface HabitsTrendChartProps {
    */
   showReadings?: boolean;
   showWeeks?: boolean;
+  /**
+   * Readings from the months before this year. Not drawn as points of their
+   * own — they are not in it — but the slope is measured through them and the
+   * days before the year's first reading are interpolated from them, so a
+   * January that is three days old still has a direction.
+   */
+  carried?: Record<string, number>;
+  /**
+   * The slice of the year on screen, as first and last day. Null is the whole
+   * of it. The panel holds this, because the buttons that set it share the
+   * footer row with the legend.
+   */
+  window?: { min: number; max: number } | null;
 }
 
 const {
@@ -133,6 +158,8 @@ const {
   today,
   showReadings = true,
   showWeeks = true,
+  carried = {},
+  window: visible = null,
 } = defineProps<HabitsTrendChartProps>();
 
 const emit = defineEmits<{ select: [date: string] }>();
@@ -147,44 +174,55 @@ const WEEK_INK = "rgb(248 249 250 / 0.65)";
 /** Where one week gives way to the next. Fainter than the grid: there are 52. */
 const WEEK_RULE = "rgb(248 249 250 / 0.05)";
 const INK = "#adb5bd";
-/** Matches `UiTooltip`, so the two read as the same object. */
-const PILL = "rgb(0 0 0 / 0.75)";
 
 const format = (value: number) => formatNumber(value, i18n.locale.value);
 
 /** Every day of the year, so the x axis is time and not "per reading". */
-const days = computed(() => {
-  const first = new Date(year, 0, 1);
-  const count =
-    (new Date(year + 1, 0, 1).getTime() - first.getTime()) / 86400000;
-
-  return Array.from({ length: count }, (_, index) =>
-    toIsoDate(new Date(year, 0, 1 + index)),
-  );
-});
-
-const readings = computed(() => days.value.map((day) => values[day] ?? null));
-
-const hasReadings = computed(() =>
-  readings.value.some((value) => value !== null),
-);
+const days = computed(() => yearDays(year));
 
 /** The last day that can be pointed at. A year gone by is live to its end. */
-const lastLive = computed(() => {
-  const future = days.value.findIndex((day) => day > today);
+const lastLive = computed(() => lastLiveDay(days.value, today));
 
-  return future === -1 ? days.value.length - 1 : future - 1;
+/**
+ * The readings taken before this year, placed on the same axis with negative
+ * indices: a reading a week before New Year sits at -7.
+ *
+ * Everything downstream walks the marks in order and asks only where they are,
+ * so putting December on the far side of zero is all it takes for the slope,
+ * and for January's first days, to know about it.
+ */
+const carriedMarks = computed(() => {
+  const first = new Date(year, 0, 1).getTime();
+
+  return Object.entries(carried)
+    .map(([day, value]) => ({
+      day,
+      index: Math.round(
+        (new Date(`${day}T00:00:00`).getTime() - first) / 86400000,
+      ),
+      value,
+    }))
+    .filter((mark) => mark.index < 0)
+    .sort((one, other) => one.index - other.index);
 });
 
 /** The measured days, in order, with their place in the year. */
-const marks = computed(() =>
-  days.value
+const marks = computed(() => [
+  ...carriedMarks.value,
+  ...days.value
     .map((day, index) => ({ day, index, value: values[day] }))
     .filter(
       (mark): mark is { day: string; index: number; value: number } =>
         mark.value !== undefined,
     ),
-);
+]);
+
+/**
+ * Whether there is a line to draw at all, as opposed to the dashed baseline a
+ * year with nothing in it gets. A year that has only what it was entered with
+ * still has one: that is the whole point of carrying December over.
+ */
+const hasReadings = computed(() => marks.value.length > 0);
 
 /**
  * A value for every day up to today. Days between two readings are interpolated;
@@ -381,14 +419,71 @@ const weekAt = (index: number) => {
 const edgeAt = (chart: ChartType<"line">, index: number) => {
   const { chartArea, scales } = chart;
 
-  if (index <= 0) return chartArea.left;
-  if (index >= days.value.length) return chartArea.right;
+  const x =
+    index <= 0
+      ? chartArea.left
+      : index >= days.value.length
+        ? chartArea.right
+        : (scales.x.getPixelForValue(index - 1) +
+            scales.x.getPixelForValue(index)) /
+          2;
 
-  return (
-    (scales.x.getPixelForValue(index - 1) + scales.x.getPixelForValue(index)) /
-    2
+  // A day outside the window on screen maps well past the frame, and nothing
+  // drawn by hand is clipped to it. Pinned to the edge, a week that runs off
+  // the side stops there instead of painting over the axis and its labels.
+  return Math.min(Math.max(x, chartArea.left), chartArea.right);
+};
+
+/** How many days are on screen: the window, or the whole year. */
+const span = computed(() =>
+  visible ? visible.max - visible.min + 1 : days.value.length,
+);
+
+/**
+ * What the axis writes under a day, if anything.
+ *
+ * A year has room for twelve month names and no more. A month shows its Mondays;
+ * a week, every day. The label gets finer as the window gets narrower, which is
+ * the point of narrowing it.
+ */
+const tickAt = (index: number) => {
+  const day = days.value[index];
+
+  if (!day) return null;
+
+  const month = Number(day.slice(5, 7)) - 1;
+  const date = Number(day.slice(8));
+
+  if (span.value > 45) {
+    return date === 1 ? i18n.t(`habits.months.${month}`) : null;
+  }
+
+  if (span.value > 14 && weekdayOf(day) !== 0) return null;
+
+  // By the reader's own convention: "7. Dez." or "Dec 7".
+  return new Date(`${day}T00:00:00`).toLocaleDateString(
+    i18n.locale.value,
+    span.value > 14
+      ? { day: "numeric", month: "short" }
+      : { weekday: "short", day: "numeric" },
   );
 };
+
+/**
+ * Whether a label sits on the last day of the axis, or so close to it that half
+ * of it would hang over the edge of the canvas and be cut off.
+ */
+const labelledToTheEdge = computed(() => {
+  const last = visible?.max ?? days.value.length - 1;
+
+  return [last, last - 1, last - 2].some((index) => tickAt(index) !== null);
+});
+
+/**
+ * How far the canvas reaches past the plot on the right. The plot itself ends
+ * flush with the rest of the panel; this is where the last point's dot goes.
+ */
+const OVERHANG = 8;
 
 const shortDate = (day: string) =>
   new Date(`${day}T00:00:00`).toLocaleDateString(i18n.locale.value, {
@@ -397,32 +492,67 @@ const shortDate = (day: string) =>
   });
 
 /**
- * The y window, padded so the line never touches the frame. The target is always
- * inside it: a measurement is tracked *against* its target, and cropping it away
- * would hide the one relationship the card exists for.
+ * The y window, padded so the line never touches the frame.
+ *
+ * Over the year the target is always inside it: a measurement is tracked
+ * *against* its target, and the distance still to go is what the card is for. A
+ * month or a week is looked at for what happened in it, so there the frame is
+ * drawn around what is on screen. The target joins it while it is close by; ten
+ * kilos away it would press the week flat against one edge, and is named there
+ * instead.
  */
 const bounds = computed(() => {
-  const points = readings.value.filter(
-    (value): value is number => value !== null,
-  );
+  const from = visible?.min ?? 0;
+  const to = visible?.max ?? days.value.length - 1;
+  const onScreen = (value: number | null): value is number => value !== null;
 
-  points.push(habit.goal);
+  // What is drawn: the line, the projection, and the bar across each week. The
+  // bars of a month's outer weeks average days that are off the side of it, so
+  // they can sit above or below everything else here.
+  const points = [
+    ...series.value.slice(from, to + 1).map((point) => point.value),
+    ...(projection.value?.slice(from, to + 1) ?? []),
+    ...weekBands.value
+      .filter((band) => band.end >= from && band.start <= to)
+      .map((band) => band.average),
+  ].filter(onScreen);
 
-  // Both are drawn, so both are framed: the empty year's zero baseline, and the
-  // projection, whose far end is the thing being read off the axis.
-  if (!hasReadings.value) points.push(0);
-
-  for (const value of projection.value ?? []) {
-    if (value !== null) points.push(value);
-  }
+  if (points.length === 0) points.push(habit.goal);
 
   const low = Math.min(...points);
   const high = Math.max(...points);
-  // A single reading sitting on its target would otherwise collapse the axis.
-  const padding = (high - low || Math.abs(high) || 1) * 0.15;
+  // A floor under it, or a week that moved a hundred grams would be blown up
+  // into a mountain range.
+  const extent = Math.max(high - low, Math.abs(high) * 0.02);
+  const reach = Math.max(high, habit.goal) - Math.min(low, habit.goal);
+  const framed = !visible || reach <= extent * 3;
 
-  return { min: low - padding, max: high + padding };
+  const bottom = framed ? Math.min(low, habit.goal) : low;
+  const top = framed ? Math.max(high, habit.goal) : high;
+  // A single reading sitting on its target would otherwise collapse the axis.
+  const padding =
+    Math.max(top - bottom, visible ? extent : 0) * 0.15 ||
+    (Math.abs(top) || 1) * 0.15;
+
+  return { min: bottom - padding, max: top + padding };
 });
+
+/** What a label is edged with where it runs over a line: the card, nearly. */
+const HALO = "rgb(37 37 37 / 0.55)";
+
+/** A label on the canvas, still readable where a line passes behind it. */
+const writeLabel = (
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+) => {
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = HALO;
+  ctx.strokeText(text, x, y);
+  ctx.fillText(text, x, y);
+};
 
 /** The target as a threshold, labelled on the canvas because there is no legend. */
 const targetLine: Plugin<"line"> = {
@@ -430,6 +560,30 @@ const targetLine: Plugin<"line"> = {
   afterDatasetsDraw(chart) {
     const { ctx, chartArea, scales } = chart;
     const y = scales.y.getPixelForValue(habit.goal);
+    const label = i18n.t("habits.trend.target", {
+      value: format(habit.goal),
+      unit: habit.unit,
+    });
+
+    // Out of frame: named at the edge it lies beyond, with no line to draw.
+    if (y < chartArea.top || y > chartArea.bottom) {
+      const above = y < chartArea.top;
+
+      ctx.save();
+      ctx.fillStyle = INK;
+      ctx.font = "10px Inter, sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = above ? "top" : "bottom";
+      writeLabel(
+        ctx,
+        `${label} ${above ? "↑" : "↓"}`,
+        chartArea.right,
+        above ? chartArea.top + 2 : chartArea.bottom - 2,
+      );
+      ctx.restore();
+
+      return;
+    }
 
     ctx.save();
     ctx.setLineDash([4, 4]);
@@ -445,14 +599,7 @@ const targetLine: Plugin<"line"> = {
     ctx.font = "10px Inter, sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = "bottom";
-    ctx.fillText(
-      i18n.t("habits.trend.target", {
-        value: format(habit.goal),
-        unit: habit.unit,
-      }),
-      chartArea.right,
-      y - 3,
-    );
+    writeLabel(ctx, label, chartArea.right, y - 3);
     ctx.restore();
   },
 };
@@ -465,6 +612,9 @@ const trendLabel: Plugin<"line"> = {
   id: "habit-trend",
   afterDatasetsDraw(chart) {
     if (chart.data.datasets.length < 2) return;
+    // A month gone by ends before the projection begins, and naming a line
+    // that is not there would pass the readings off as it.
+    if (visible && visible.max <= lastLive.value) return;
 
     const points = chart.getDatasetMeta(1).data as unknown as {
       x: number;
@@ -472,10 +622,12 @@ const trendLabel: Plugin<"line"> = {
       skip?: boolean;
     }[];
 
-    // The last day the line reaches; past it are nulls the renderer skipped.
+    // The last day of it on screen; the rest are nulls the renderer skipped.
     let end: (typeof points)[number] | undefined;
 
-    for (const point of points) if (!point.skip) end = point;
+    for (const point of points.slice(0, (visible?.max ?? points.length) + 1)) {
+      if (!point.skip) end = point;
+    }
 
     if (!end) return;
 
@@ -487,9 +639,10 @@ const trendLabel: Plugin<"line"> = {
     ctx.font = "10px Inter, sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = clash ? "top" : "bottom";
-    ctx.fillText(
+    writeLabel(
+      ctx,
       i18n.t("habits.trend.projected"),
-      end.x,
+      Math.min(end.x, chart.chartArea.right),
       clash ? end.y + 5 : end.y - 5,
     );
     ctx.restore();
@@ -520,6 +673,12 @@ const weekMarks: Plugin<"line"> = {
 
     // Not the first: the axis is already drawn there.
     for (const band of weekBands.value.slice(1)) {
+      // Nor any off the side of the window: `edgeAt` pins those to the frame,
+      // where a year's worth of faint lines adds up to a solid white one.
+      if (visible && (band.start <= visible.min || band.start > visible.max)) {
+        continue;
+      }
+
       // Halfway between the Sunday and the Monday, so the line falls between
       // two days rather than through one of them.
       const x = Math.round(edgeAt(chart, band.start)) + 0.5;
@@ -582,6 +741,48 @@ const crosshair: Plugin<"line"> = {
     ctx.stroke();
     ctx.restore();
   },
+};
+
+/** What the pill says. Kept while it fades out, so it does not empty first. */
+const tip = ref<{ title: string; value: string; notes: string[] } | null>(null);
+/** The point the pill is on, or null while there is none. */
+const spot = shallowRef<UiTooltipSpot | null>(null);
+
+/** Half the size of a highlighted point, which the pill keeps clear of. */
+const POINT_REACH = 5;
+
+/**
+ * Shows the day under the pointer in the page's own pill.
+ *
+ * Chart.js draws its tooltip on the canvas and cannot leave it. On a phone the
+ * chart is hardly taller than the tooltip, so there was no room above the point
+ * or below it, and it ended up on top of the point it was describing.
+ */
+const pointAt = (chart: ChartType, tooltip: TooltipModel<"line">) => {
+  if (tooltip.opacity === 0 || tooltip.body.length === 0) {
+    spot.value = null;
+    return;
+  }
+
+  const { caretX, caretY } = tooltip;
+
+  tip.value = {
+    title: tooltip.title.join(" "),
+    value: tooltip.body.flatMap((item) => item.lines).join(" "),
+    notes: [...tooltip.footer],
+  };
+  spot.value = {
+    getBoundingClientRect: () => {
+      const box = chart.canvas.getBoundingClientRect();
+
+      return new DOMRect(
+        box.left + caretX - POINT_REACH,
+        box.top + caretY - POINT_REACH,
+        POINT_REACH * 2,
+        POINT_REACH * 2,
+      );
+    },
+  };
 };
 
 const projectionSet = computed(() =>
@@ -666,6 +867,9 @@ const chartData = computed(() => ({
 const options = computed<ChartOptions<"line">>(() => ({
   responsive: true,
   maintainAspectRatio: false,
+  // Or the axis writes its decimals the way the browser does, not the page.
+  locale: i18n.locale.value,
+  layout: { padding: { right: OVERHANG } },
   animation: reducedMotion.value ? false : { duration: 400 },
   interaction: { mode: "habitDay", intersect: false },
   // Straight off what the crosshair is showing, so the day highlighted and the
@@ -676,25 +880,36 @@ const options = computed<ChartOptions<"line">>(() => ({
 
     const day = days.value[elements[0].index];
 
-    if (day) emit("select", day);
+    if (!day) return;
+
+    // The pill floats above everything, the dialog this opens included.
+    spot.value = null;
+    emit("select", day);
   },
   scales: {
     x: {
       grid: { display: false },
       border: { color: GRID },
+      // Null is the whole year, which is the scale's own default.
+      min: visible?.min,
+      max: visible?.max,
+      // The axis would otherwise keep room for half a label past its end, and
+      // the plot would stop short by a different amount in every range.
+      afterFit: (axis) => {
+        axis.paddingRight = 0;
+      },
       ticks: {
         color: INK,
         font: { size: 10 },
         autoSkip: false,
         maxRotation: 0,
-        // One label per month. Anything automatic lands on arbitrary dates.
-        callback(_value, index) {
-          const day = days.value[index];
-
-          if (!day?.endsWith("-01")) return null;
-
-          return i18n.t(`habits.months.${Number(day.slice(5, 7)) - 1}`);
-        },
+        // Its outer two labels turn inwards where one sits at the very end.
+        align: labelledToTheEdge.value ? "inner" : "center",
+        // Nothing automatic: left to itself the axis lands on arbitrary dates.
+        // The narrower the window, the finer the labels it can carry.
+        // The value, not the index: that one counts from the window's left edge,
+        // and would label every month as January.
+        callback: (value) => tickAt(Number(value)),
       },
     },
     y: {
@@ -702,7 +917,14 @@ const options = computed<ChartOptions<"line">>(() => ({
       max: bounds.value.max,
       grid: { color: GRID },
       border: { display: false },
-      ticks: { color: INK, font: { size: 10 }, maxTicksLimit: 5 },
+      ticks: {
+        color: INK,
+        font: { size: 10 },
+        maxTicksLimit: 5,
+        // Round numbers only. The ends of the frame are wherever the padding
+        // put them, and crowd the real tick next to them.
+        includeBounds: false,
+      },
     },
   },
   plugins: {
@@ -712,14 +934,10 @@ const options = computed<ChartOptions<"line">>(() => ({
     // One series, and the card header already names it.
     legend: { display: false },
     tooltip: {
-      backgroundColor: PILL,
-      titleColor: "#f8f9fa",
-      bodyColor: "#f8f9fa",
-      cornerRadius: 6,
-      padding: 8,
-      displayColors: false,
-      titleFont: { size: 13, weight: "normal" },
-      bodyFont: { size: 13, weight: "bold" },
+      // Worded here, drawn by `pointAt`.
+      enabled: false,
+      external: ({ chart, tooltip }) =>
+        pointAt(chart as ChartType, tooltip as TooltipModel<"line">),
       // Dropping every item is what suppresses the tooltip on an unfilled day.
       filter: (item) => item.parsed.y !== null,
       callbacks: {
@@ -774,8 +992,6 @@ const options = computed<ChartOptions<"line">>(() => ({
           return lines;
         },
       },
-      footerColor: "#adb5bd",
-      footerFont: { size: 12, weight: "normal" },
     },
   },
 }));
@@ -787,8 +1003,7 @@ const available = ref(0);
 
 /**
  * As tall as a year of squares would be in its place. No CSS ratio expresses it:
- * the grid carries a fixed month band and stops growing at `GRID.maxWidth` while
- * this panel keeps going, so the relationship is affine and clamped.
+ * the grid carries a fixed month band, so the relationship is affine.
  */
 const height = computed(() => `${gridHeight(available.value)}px`);
 
@@ -809,16 +1024,39 @@ onBeforeUnmount(() => observer?.disconnect());
 /** Chart.js keeps one canvas per key; the year is what invalidates it. */
 const chartKey = computed(() => `${habit.id}-${year}`);
 
+// A chart that is replaced or redrawn to another window takes its points along.
+watch([chartKey, () => visible], () => {
+  spot.value = null;
+});
+
 defineExpose({ hasReadings });
 </script>
 
 <template>
   <div ref="wrapper" class="w-full" :style="{ height }">
-    <Line
-      :key="chartKey"
-      :data="chartData as ChartType<'line'>['data']"
-      :options="options"
-      :plugins="plugins"
-    />
+    <div class="h-full" :style="{ marginRight: `-${OVERHANG}px` }">
+      <Line
+        :key="chartKey"
+        :data="chartData as ChartType<'line'>['data']"
+        :options="options"
+        :plugins="plugins"
+      />
+    </div>
+
+    <UiTooltip :anchor="spot" :delay="0">
+      <template #content>
+        <span v-if="tip" class="flex flex-col">
+          <span>{{ tip.title }}</span>
+          <span class="font-bold">{{ tip.value }}</span>
+          <span
+            v-for="note in tip.notes"
+            :key="note"
+            class="text-xs opacity-60"
+          >
+            {{ note }}
+          </span>
+        </span>
+      </template>
+    </UiTooltip>
   </div>
 </template>
