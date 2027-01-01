@@ -8,6 +8,11 @@ import {
   watch,
 } from "vue";
 
+/** Something to point at that is not an element, like a point on a canvas. */
+export interface UiTooltipSpot {
+  getBoundingClientRect: () => DOMRect;
+}
+
 export interface UiTooltipProps {
   /** Text for the pill. The `content` slot wins when both are given. */
   text?: string;
@@ -23,9 +28,10 @@ export interface UiTooltipProps {
   /**
    * Anchored mode: the element the pill points at, driven from outside. Leave it
    * out to wrap a trigger with the default slot instead. Anchored mode is for
-   * grids of hundreds of cells, which want one moving pill, not one each.
+   * grids of hundreds of cells, which want one moving pill, not one each. A
+   * spot moves the pill by being replaced, not by being changed.
    */
-  anchor?: HTMLElement | null;
+  anchor?: HTMLElement | UiTooltipSpot | null;
 }
 
 const {

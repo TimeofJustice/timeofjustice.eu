@@ -74,10 +74,16 @@
 /*
  * Preflight turns every `svg` into a block, which knocks inline icons out of
  * their line box. Icons are inline content, so put them back.
+ *
+ * Most are a fraction of a pixel wide, and an `svg` cuts off at whole ones: the
+ * flame lost the curve of its sides. Nothing is drawn outside the shape, so
+ * letting it overflow only gives back that edge. Nor may a flex row squeeze it.
  */
 .iconify {
   display: inline;
+  flex-shrink: 0;
   height: 1em;
+  overflow: visible;
   vertical-align: -0.125em;
 }
 

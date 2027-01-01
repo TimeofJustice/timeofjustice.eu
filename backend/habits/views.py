@@ -3,7 +3,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import pairwise
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Max, Q
+from django.db.models import Max, Q
 from django.http.response import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
@@ -12,7 +12,7 @@ from inertia import render
 from core.helpers import BodyContent, default_props
 from games.decorators import wallet_api_required, wallet_required
 from games.wallet import get_wallet
-from habits.models import MAX_HABITS_PER_WALLET, MAX_VALUE, SMALLEST, Entry, Habit, Recap
+from habits.models import MAX_HABITS_PER_WALLET, MAX_VALUE, SMALLEST, Entry, GoalPeriod, Habit, Recap
 
 # The site did not exist before this. There is no offset at the other end:
 # a habit is looked back on, never planned ahead.
@@ -37,6 +37,15 @@ WEEKDAYS = range(7)
 # The unit the look back thinks in. A week that has ended is a week that can be
 # reported on; the one being lived cannot.
 WEEK = timedelta(days=7)
+
+# What the habit form sends when a changed goal is to be read back over every
+# day there has ever been, rather than applying from today on.
+GOAL_SCOPE_ALL = "all"
+
+# How far back the trend line reaches for the readings it comes into a year
+# with. Long enough that a measurement has a direction on the second of January,
+# short enough that a habit picked up again after a year off starts afresh.
+CARRY_DAYS = 120
 
 # From this many unseen weeks on, the span stops being a week to go through
 # habit by habit and becomes a welcome back instead.
@@ -84,6 +93,104 @@ def nearest_year(years, requested):
     return min(years, key=lambda year: (abs(year - requested), year))
 
 
+def attach_goals(habits):
+    """
+    Hands every habit its goal history, in one query rather than one each.
+
+    Whoever asks a habit what its goal was on a day would otherwise send it to
+    the database by itself, and a year grid asks that question three hundred
+    and sixty-five times.
+    """
+    habits = list(habits)
+    history = {}
+
+    for habit_id, since, goal, goal_max in GoalPeriod.objects.filter(habit__in=habits).values_list("habit_id", "since", "goal", "goal_max"):
+        history.setdefault(habit_id, []).append((since, goal, goal_max))
+
+    for habit in habits:
+        habit.set_goal_timeline(history.get(habit.id, ()))
+
+    return habits
+
+
+def habit_start(habit):
+    """
+    The first day this habit knows anything about.
+
+    Usually the day it was made, but a day in the past can be filled in after
+    the fact, and such an entry was logged under the goal of its own time too.
+    """
+    first = habit.entries.order_by("date").values_list("date", flat=True).first()
+    created = timezone.localtime(habit.created_at).date() if habit.created_at else timezone.now().date()
+
+    return min(first, created) if first else created
+
+
+def record_goal_change(habit, previous, previous_kind, retroactive):
+    """
+    Writes down what the goal used to be, so the days behind it keep their runs.
+
+    `previous` is `(goal, goal_max)` as they stood before the edit. Nothing is
+    recorded when they have not moved, and nothing is recorded for a
+    measurement, whose goal is a target to steer towards rather than a bar.
+
+    `retroactive` is the other answer to the same question: the goal was wrong
+    rather than outgrown, and every day there has ever been should be read
+    against the new one. That is a history with nothing in it, which is also
+    what every habit starts out with.
+    """
+    goal = (habit.goal, habit.goal_max)
+
+    if habit.kind != Habit.GOAL:
+        return
+
+    # Back from having been a measurement. Its target was never a bar, so the
+    # goal history only still holds if it ends on the very goal that is set now.
+    # Asked before whether the goal moved: it may have been moved while it was a
+    # target, and then the old periods would go on judging by a goal long gone.
+    if previous_kind != Habit.GOAL:
+        latest = habit.goals.last()
+
+        if latest and (latest.goal, latest.goal_max) != goal:
+            habit.goals.all().delete()
+
+        habit.set_goal_timeline(None)
+
+        return
+
+    if goal == previous:
+        return
+
+    if retroactive:
+        habit.goals.all().delete()
+        habit.set_goal_timeline(())
+
+        return
+
+    today = timezone.now().date()
+
+    # The first change is what puts the old goal on record: until now there was
+    # only ever one, so nothing had to say when it applied.
+    if not habit.goals.exists():
+        GoalPeriod.objects.create(habit=habit, since=min(habit_start(habit), today), goal=previous[0], goal_max=previous[1])
+
+    before = habit.goals.filter(since__lt=today).last()
+
+    if before and (before.goal, before.goal_max) == goal:
+        # Changed and changed back within the day. Nothing moved after all, and
+        # a period saying so would claim the goal is new as of today.
+        habit.goals.filter(since=today).delete()
+
+        if habit.goals.count() == 1:
+            habit.goals.all().delete()
+    else:
+        # `update_or_create`, because a goal may be thought better of twice in
+        # one day, and a day cannot be lived under two of them.
+        GoalPeriod.objects.update_or_create(habit=habit, since=today, defaults={"goal": habit.goal, "goal_max": habit.goal_max})
+
+    habit.set_goal_timeline(None)
+
+
 def to_decimal(raw):
     """
     Parses a number the way a person writes one, comma included, pinned to two
@@ -118,6 +225,67 @@ def entries_for(wallet, year):
     return entries
 
 
+def carried_readings(wallet, year):
+    """
+    The measurements a year is entered with: the ones taken shortly before it.
+
+    A year that is three days old has no trend of its own, and "at this rate" is
+    most of what a measurement is read for. These are shipped so the line can
+    come into January from where the habit actually was in December, rather than
+    starting flat and saying nothing until the readings pile up again.
+
+    Measurements only. A daily goal's year starts on the first: a run carries
+    over, but a square does not.
+    """
+    start = date(year, 1, 1)
+
+    rows = Entry.objects.filter(
+        habit__wallet=wallet,
+        habit__kind=Habit.MEASURE,
+        date__lt=start,
+        date__gte=start - timedelta(days=CARRY_DAYS),
+    ).values_list("habit_id", "date", "value")
+
+    carried = {}
+
+    for habit_id, day, value in rows:
+        carried.setdefault(str(habit_id), {})[day.isoformat()] = float(value)
+
+    return carried
+
+
+def longest_run(met, rests):
+    """
+    The best run inside a set of goal-met days, as `(days, first, last)`.
+
+    None when nothing was met. Of two runs equally long it is the earlier one:
+    that is the one that set the record.
+    """
+    best = None
+    run = 0
+    began = None
+    previous = None
+
+    for day in sorted(met):
+        # Two met days belong to the same run when every day between them was
+        # one off. Adjacent days have nothing between them, so they always do.
+        gap = range(1, (day - previous).days) if previous else ()
+        bridged = all((previous + timedelta(days=offset)).weekday() in rests for offset in gap)
+
+        if previous and bridged:
+            run += 1
+        else:
+            run = 1
+            began = day
+
+        if best is None or run > best[0]:
+            best = (run, began, day)
+
+        previous = day
+
+    return best
+
+
 def streak_of(met, rests, today):
     """
     The current and the longest run inside a set of goal-met days.
@@ -142,21 +310,9 @@ def streak_of(met, rests, today):
 
         cursor -= timedelta(days=1)
 
-    longest = 0
-    run = 0
-    previous = None
+    best = longest_run(met, rests)
 
-    for day in sorted(met):
-        # Two met days belong to the same run when every day between them was
-        # one off. Adjacent days have nothing between them, so they always do.
-        gap = range(1, (day - previous).days) if previous else ()
-        bridged = all((previous + timedelta(days=offset)).weekday() in rests for offset in gap)
-
-        run = run + 1 if previous and bridged else 1
-        longest = max(longest, run)
-        previous = day
-
-    return {"current": current, "longest": longest}
+    return {"current": current, "longest": best[0] if best else 0}
 
 
 def approach_streak(readings, target):
@@ -193,22 +349,22 @@ def streaks_for(wallet, habit=None):
     streaks = {}
     today = timezone.now().date()
 
-    # Only goal-met days come back, in one query rather than one per habit.
+    # Which goal a day had to clear is a question about that day, not about the
+    # habit, so the sifting cannot be left to the database any more: a habit
+    # whose goal has moved has one bar per period. Still one query, and a
+    # wallet's whole history of daily goals is a few thousand small numbers.
+    goal_habits = {habit.id: habit for habit in attach_goals(habits.filter(kind=Habit.GOAL))}
     met = {}
 
-    # The zone's upper bound has to be applied here rather than in Python: this
-    # is every goal-met day of all time, and the point of one query was not to
-    # bring them all back to be sifted. `met_by` says the same thing in one place.
-    within = Q(value__gte=F("habit__goal")) & (Q(habit__goal_max__isnull=True) | Q(value__lte=F("habit__goal_max")))
-
-    for habit_id, day in Entry.objects.filter(within, habit__in=habits, habit__kind=Habit.GOAL).values_list("habit_id", "date"):
-        met.setdefault(habit_id, set()).add(day)
+    for habit_id, day, value in Entry.objects.filter(habit_id__in=list(goal_habits)).values_list("habit_id", "date", "value"):
+        if goal_habits[habit_id].met_by(value, day):
+            met.setdefault(habit_id, set()).add(day)
 
     # Every daily goal, not only the ones with a day to their name: the rest
     # days come off the habit itself now, and a habit with nothing logged still
     # reports the same run of nothing it always did.
-    for habit_id, days in habits.filter(kind=Habit.GOAL).values_list("id", "rest_days"):
-        streaks[habit_id] = streak_of(met.get(habit_id, set()), set(days or ()), today)
+    for habit_id, habit_row in goal_habits.items():
+        streaks[habit_id] = streak_of(met.get(habit_id, set()), set(habit_row.rest_days or ()), today)
 
     targets = dict(habits.filter(kind=Habit.MEASURE).values_list("id", "goal"))
 
@@ -412,7 +568,7 @@ def habit_span(habit, values, start, end, carried):
         # Only the days that got an entry, so the frontend can draw the span
         # day by day without the empty ones being shipped as zeroes.
         "values": {day.isoformat(): float(value) for day, value in logged},
-        "done": sum(1 for _, value in logged if habit.met_by(value)),
+        "done": sum(1 for day, value in logged if habit.met_by(value, day)),
         "total": float(sum(value for _, value in logged)),
         "latest": None,
         "delta": None,
@@ -446,7 +602,7 @@ def totals_of(goals, entries, start, end):
             owed += 1
             value = entries.get(habit.id, {}).get(day)
 
-            if value is not None and habit.met_by(value):
+            if value is not None and habit.met_by(value, day):
                 met += 1
 
         done += met
@@ -499,7 +655,7 @@ def recap_for(wallet, today, streaks):
         state.last_week = last_week
         state.save()
 
-    habits = list(Habit.objects.filter(wallet=wallet))
+    habits = attach_goals(Habit.objects.filter(wallet=wallet))
 
     if not habits:
         catch_up()
@@ -571,6 +727,32 @@ def recap_for(wallet, today, streaks):
     }
 
 
+def owed_year(wallet, today):
+    """
+    The year whose look back is to open by itself, or `None`.
+
+    Owed once, from the first visit after the year has ended, however late that
+    is. Only ever the latest one: somebody who was away for two years is not
+    shown both in a row, and the older one can still be opened from its year.
+
+    Expects `recap_for` to have run, which is what makes the row.
+    """
+    ended = today.year - 1
+    state = Recap.objects.filter(wallet=wallet).first()
+
+    if state is None or (state.last_year is not None and state.last_year >= ended):
+        return None
+
+    if Entry.objects.filter(habit__wallet=wallet, date__year=ended).exists():
+        return ended
+
+    # Nothing to show. Settled here, or days filled in for that year later on
+    # would make it pop up in the middle of the next one.
+    Recap.objects.filter(wallet=wallet).update(last_year=ended)
+
+    return None
+
+
 @wallet_required
 def index(request, year=None):
     wallet = get_wallet(request)
@@ -589,11 +771,17 @@ def index(request, year=None):
         "firstYear": first,
         "today": today.isoformat(),
         "colors": list(COLORS),
-        "habits": [with_streak(habit, streaks) for habit in Habit.objects.filter(wallet=wallet)],
+        "habits": [with_streak(habit, streaks) for habit in attach_goals(Habit.objects.filter(wallet=wallet))],
         "entries": entries_for(wallet, selected_year),
+        # Readings from the months before the year on screen, so a line has a
+        # trend to draw on the second of January. Measurements only.
+        "carried": carried_readings(wallet, selected_year),
         # Opened by the page itself, once, on the first visit after a week has
         # ended. Null on every other visit.
         "recap": recap_for(wallet, today, streaks),
+        # The same for a year that has ended. Only which one it is: the page
+        # fetches it from where it gets the others.
+        "owedYear": owed_year(wallet, today),
     }
 
     return render(request, "HabitTrackerPage", props=default_props(page_props, request))
@@ -603,8 +791,15 @@ def index(request, year=None):
 def year(request, year):
     """The entries of another year, so switching years does not reload the page."""
     selected_year = clamp_year(int(year))
+    wallet = get_wallet(request)
 
-    return JsonResponse({"year": selected_year, "entries": entries_for(get_wallet(request), selected_year)})
+    return JsonResponse(
+        {
+            "year": selected_year,
+            "entries": entries_for(wallet, selected_year),
+            "carried": carried_readings(wallet, selected_year),
+        },
+    )
 
 
 @wallet_api_required
@@ -625,6 +820,10 @@ def create(request):
     habit.order = (Habit.objects.filter(wallet=wallet).aggregate(last=Max("order"))["last"] or 0) + 1
     habit.save()
 
+    # A brand new habit has only ever had the one goal, and an empty timeline is
+    # how that is said. Set here so `json()` does not go and ask.
+    habit.set_goal_timeline(())
+
     return JsonResponse({"habit": with_streak(habit, {})})
 
 
@@ -636,12 +835,24 @@ def update(request, habit_id):
     if not habit:
         return JsonResponse({"error": "habits.errors.unknown_habit"}, status=404)
 
-    error = read_habit_fields(BodyContent(request), habit)
+    post_data = BodyContent(request)
+    # Read before the form is applied over the top of them: what the goal used
+    # to be is what the days behind the change go on being judged by.
+    previous = (habit.goal, habit.goal_max)
+    previous_kind = habit.kind
+    error = read_habit_fields(post_data, habit)
 
     if error:
         return JsonResponse({"error": error}, status=400)
 
-    habit.save()
+    # Together or not at all: a new goal saved without the old one written down
+    # would judge every day behind it by a bar that did not exist yet.
+    with transaction.atomic():
+        habit.save()
+
+        # "from today" unless the owner says the old goal was simply wrong. The
+        # default is the one that cannot cost them a run they have already earned.
+        record_goal_change(habit, previous, previous_kind, post_data.get("goalScope") == GOAL_SCOPE_ALL)
 
     # Recomputed, not carried over: moving the goal changes which days met it.
     return JsonResponse({"habit": with_streak(habit, streaks_for(habit.wallet, habit))})
@@ -682,7 +893,7 @@ def layout(request):
 
     Habit.objects.bulk_update(ordered, ("order", "wide"))
 
-    return JsonResponse({"habits": [habit.json() for habit in ordered]})
+    return JsonResponse({"habits": [habit.json() for habit in attach_goals(ordered)]})
 
 
 @wallet_api_required
@@ -774,3 +985,20 @@ def recap_seen(request):
     Recap.objects.update_or_create(wallet=wallet, defaults={"last_week": last_week})
 
     return JsonResponse({"lastWeek": last_week.isoformat()})
+
+
+@wallet_api_required
+@require_http_methods(["POST"])
+def year_recap_seen(request, year):
+    """
+    Marks a year's look back as shown, so that it does not open by itself again.
+
+    Never past the last year that has ended, and never backwards: looking at an
+    old year must not bring a newer one back.
+    """
+    wallet = get_wallet(request)
+    seen = min(int(year), timezone.now().date().year - 1)
+
+    Recap.objects.filter(wallet=wallet).filter(Q(last_year=None) | Q(last_year__lt=seen)).update(last_year=seen)
+
+    return JsonResponse({"lastYear": seen})

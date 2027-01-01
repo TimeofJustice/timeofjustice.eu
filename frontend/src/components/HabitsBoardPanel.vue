@@ -7,11 +7,15 @@ interface HabitsBoardPanelProps {
   year: number;
   values: Record<string, number>;
   today: string;
+  /** Readings from before the year, for a measurement's trend. */
+  carried?: Record<string, number>;
   loading?: boolean;
   /** The panel being dragged, which fades out of the way. */
   dragging?: boolean;
   /** Set when a drop would come to rest beside this panel. */
   outline?: string;
+  /** Whether this panel can be picked up at all. The archive cannot. */
+  sortable?: boolean;
 }
 
 const {
@@ -19,9 +23,11 @@ const {
   year,
   values,
   today,
+  carried,
   loading = false,
   dragging = false,
   outline,
+  sortable = true,
 } = defineProps<HabitsBoardPanelProps>();
 
 const emit = defineEmits<{
@@ -29,6 +35,8 @@ const emit = defineEmits<{
   select: [date: string];
   dragstart: [event: DragEvent];
   dragend: [];
+  /** A finger or a pen on the grip, which the board drags by hand. */
+  grab: [event: PointerEvent];
 }>();
 </script>
 
@@ -53,19 +61,27 @@ const emit = defineEmits<{
       :year="year"
       :values="values"
       :today="today"
+      :carried="carried"
       :loading="loading"
       @edit="emit('edit')"
       @select="emit('select', $event)"
     >
       <template #handle>
         <!-- The span is draggable, not the button inside it: browsers are
-             inconsistent about dragging form controls. -->
+             inconsistent about dragging form controls.
+
+             `touch-none` is what lets a finger use it: without it the gesture
+             is claimed by the page's own scrolling before the board ever hears
+             about it. The pointer handler is how a touch drag runs; the native
+             one still serves the mouse. -->
         <span
-          class="relative z-2 inline-flex cursor-grab active:cursor-grabbing"
+          v-if="sortable"
+          class="relative z-2 inline-flex cursor-grab touch-none active:cursor-grabbing"
           draggable="true"
           :title="$t('habits.drag')"
           @dragstart="emit('dragstart', $event)"
           @dragend="emit('dragend')"
+          @pointerdown="emit('grab', $event)"
         >
           <UiButton
             variant="tertiary"

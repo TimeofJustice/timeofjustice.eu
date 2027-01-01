@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from games.models import Wallet
 from games.wallet import hash_wallet_phrase, normalise_wallet_phrase
-from habits.models import Entry, Habit, Recap
+from habits.models import Entry, GoalPeriod, Habit, Recap
 from habits.views import monday_of
 
 # Fixed, and therefore reusable: these are the phrases to sign in with, and a
@@ -45,7 +45,13 @@ HABITS = (
     {"name": "Lesen", "unit": "min", "goal": 30, "step": 10, "color": "#6f42c1", "chance": 0.5, "wide": False},
     # A zone rather than a bar to clear: 200 grams is not a better day than 130.
     {"name": "Protein", "unit": "g", "goal": 120, "goal_max": 140, "step": 10, "color": "#d63384", "chance": 0.7, "wide": False},
+    # A bar that was raised partway through: 15 push-ups was a full day until
+    # two months ago, and the squares behind the change still say so.
+    {"name": "Liegestütze", "unit": "", "goal": 25, "step": 5, "color": "#0d6efd", "chance": 0.8, "wide": False, "raised": (15, 60)},
     {"name": "Gewicht", "unit": "kg", "goal": 72, "step": 0.5, "color": "#fd7e14", "kind": Habit.MEASURE, "wide": False},
+    # Put away, so the archive tab has something in it. It keeps every day it
+    # ever logged; it just stops asking for more.
+    {"name": "Meditation", "unit": "min", "goal": 10, "step": 5, "color": "#ffc107", "chance": 0.45, "wide": False, "archived": True},
 )
 
 
@@ -101,8 +107,9 @@ class Command(BaseCommand):
 
         self.build_habits(wallet)
 
-        # A week behind: everything up to the week before last has been seen.
-        Recap.objects.create(wallet=wallet, last_week=self.weak_week)
+        # A week behind: everything up to the week before last has been seen. So
+        # has last year, which would otherwise open first.
+        Recap.objects.create(wallet=wallet, last_week=self.weak_week, last_year=self.today.year - 1)
 
         return wallet
 
@@ -124,7 +131,7 @@ class Command(BaseCommand):
 
         self.build_habits(wallet)
 
-        Recap.objects.create(wallet=wallet, last_week=span_start - timedelta(days=7))
+        Recap.objects.create(wallet=wallet, last_week=span_start - timedelta(days=7), last_year=self.today.year - 1)
 
         return wallet
 
@@ -170,11 +177,42 @@ class Command(BaseCommand):
                 rest_days=spec.get("rest_days", []),
                 order=order,
                 wide=spec["wide"],
+                archived=spec.get("archived", False),
             )
+
+            self.raise_goal(habit, spec)
 
             measured = habit.kind == Habit.MEASURE
 
             Entry.objects.bulk_create(self.measure_entries(habit) if measured else self.goal_entries(habit, spec))
+
+    def raise_goal(self, habit, spec):
+        """
+        Gives a habit a goal that was moved partway through its history.
+
+        `raised` is `(old goal, days ago)`. The days before the change go on
+        being judged by the old goal, which is the thing worth looking at: a
+        square that was a full day against fifteen push-ups stays one.
+        """
+        raised = spec.get("raised")
+
+        if not raised:
+            habit.set_goal_timeline(())
+
+            return
+
+        old, days_ago = raised
+
+        GoalPeriod.objects.bulk_create(
+            (
+                GoalPeriod(habit=habit, since=self.start, goal=Decimal(str(old))),
+                GoalPeriod(habit=habit, since=self.today - timedelta(days=days_ago), goal=habit.goal),
+            ),
+        )
+
+        # Reloaded rather than assumed: the entries below are shaped against
+        # whatever `goal_on` now answers, day by day.
+        habit.set_goal_timeline(None)
 
     def days(self):
         """Every day of the filled history, stopping where logging stopped."""
@@ -216,11 +254,17 @@ class Command(BaseCommand):
 
                 hit = self.rng.random() < 0.7
 
-            entries.append(Entry(habit=habit, date=day, value=Decimal(str(round(self.shape(habit, hit=hit), 2)))))
+            # The goal of that day, not of today: a habit whose bar was raised
+            # has to be filled in against the bar it had at the time, or the
+            # whole point of the history is invisible on the grid.
+            goal, ceiling = habit.goal_on(day)
+            value = self.shape(float(goal), float(ceiling) if ceiling else None, hit=hit)
+
+            entries.append(Entry(habit=habit, date=day, value=Decimal(str(round(value, 2)))))
 
         return entries
 
-    def shape(self, habit, *, hit):
+    def shape(self, goal, ceiling, *, hit):
         """
         A value that makes the day, or misses it.
 
@@ -228,9 +272,6 @@ class Command(BaseCommand):
         point of a zone: half the bad days fall short and half overshoot, so the
         grid shows both kinds.
         """
-        goal = float(habit.goal)
-        ceiling = float(habit.goal_max) if habit.goal_max else None
-
         if ceiling is None:
             return goal * (self.rng.uniform(1.0, 1.5) if hit else self.rng.uniform(0.2, 0.9))
 

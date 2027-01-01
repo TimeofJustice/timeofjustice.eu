@@ -1,5 +1,12 @@
 {
   "general": {
+    "calendar": {
+      "previous": "Zurück",
+      "next": "Weiter",
+      "from_days": "Monat wählen",
+      "from_months": "Jahr wählen",
+      "from_years": "Zurück zu den Tagen"
+    },
     "back": "Zurück",
     "error": "Fehler",
     "more": "Mehr...",
@@ -271,7 +278,8 @@
     "drop": {
       "own_row": "Eigene Reihe",
       "share_row": "Reihe teilen",
-      "unchanged": "Schon hier"
+      "unchanged": "Schon hier",
+      "bumps": "Reihe teilen, {name} rutscht raus"
     },
     "toggle": "Ein-/ausklappen",
     "empty": "Noch keine Gewohnheiten. Lege eine an und jeder Tag des Jahres bekommt ein Kästchen zum Füllen.",
@@ -312,7 +320,7 @@
       "current": "Aktuelle Serie: {count} Tage",
       "streak": "Längste Serie: {count} Tage",
       "record": "Längste Serie: {count} Tage, und die läuft gerade",
-      "total": "{total} {unit} insgesamt",
+      "total": "Σ {total} {unit}",
       "rest_days": "Ruhetage: {days}",
       "latest": "Zuletzt gemessen am {date}",
       "week_average": "Ø der Woche vom {date}: {value} {unit} aus {count} Messungen",
@@ -326,7 +334,90 @@
       "streak_measure": "Beste Serie: {count} Messungen näher am Ziel",
       "record_measure": "Beste Serie: {count} Messungen näher am Ziel, und die läuft gerade",
       "closer": "{delta} {unit} in {year}, näher am Ziel",
-      "further": "{delta} {unit} in {year}, weiter weg vom Ziel"
+      "further": "{delta} {unit} in {year}, weiter weg vom Ziel",
+      "goal_since": "Dieses Ziel gilt seit dem {date}. Frühere Tage zählen weiter mit dem Ziel, das damals galt.",
+      "label_latest": "Aktuell",
+      "label_streak": "Serie",
+      "label_record": "Rekord",
+      "label_done": "Geschafft"
+    },
+    "year_recap": {
+      "open": "Rückblick",
+      "open_title": "Rückblick auf {year}",
+      "empty": "In {year} ist noch nichts erfasst.",
+      "label": "Jahresrückblick {year}",
+      "close": "Schließen",
+      "pause": "Anhalten",
+      "play": "Weiter abspielen",
+      "previous": "Zurück",
+      "next": "Weiter",
+      "position": "Seite {at} von {count}",
+      "intro": "Dein Jahr, Tag für Tag.",
+      "intro_habits": "{count} Gewohnheit war dabei. | {count} Gewohnheiten waren dabei.",
+      "active_kicker": "Du warst dabei an",
+      "active_unit": "Tag | Tagen",
+      "active_of": "von {count}",
+      "active_perfect": "An {count} Tag hast du alles geschafft. | An {count} Tagen hast du alles geschafft.",
+      "top_kicker": "Deine Nummer eins",
+      "top_done": "{count} Mal geschafft",
+      "totals_kicker": "Zusammengezählt",
+      "totals_best": "Rekord: {value} am {date}",
+      "run_kicker": "Deine längste Serie",
+      "run_unit": "Tag am Stück | Tage am Stück",
+      "run_span": "{from} bis {to}",
+      "month_kicker": "Dein stärkster Monat",
+      "month_done": "{count} Tagesziel geschafft | {count} Tagesziele geschafft",
+      "month_logged": "{count} Eintrag | {count} Einträge",
+      "weekday": "Dein stärkster Wochentag: {day}",
+      "measure_from": "Start",
+      "measure_to": "Ende",
+      "measure_closer": "{delta} {unit} näher an deinem Ziel von {goal} {unit}",
+      "measure_moved": "{count} Messungen",
+      "compare_kicker": "Und im Jahr davor?",
+      "compare_done": "Tagesziele",
+      "compare_active": "Aktive Tage",
+      "compare_perfect": "Perfekte Tage",
+      "character_kicker": "Dein Jahr war",
+      "summary": "Mein Jahr {year}",
+      "summary_active": "aktive Tage",
+      "summary_done": "Tagesziele",
+      "summary_run": "Tage Serie",
+      "summary_perfect": "perfekte Tage",
+      "summary_logged": "Einträge",
+      "share": "Teilen",
+      "save": "Bild speichern",
+      "share_failed": "Das Bild konnte nicht erstellt werden.",
+      "replay": "Nochmal",
+      "characters": {
+        "machine": {
+          "name": "Die Maschine",
+          "text": "Kaum ein Tag, an dem du nicht geliefert hast."
+        },
+        "marathon": {
+          "name": "Der lange Atem",
+          "text": "Wenn du einmal dran bist, bleibst du dran."
+        },
+        "comeback": {
+          "name": "Das Comeback",
+          "text": "Du warst weg und bist zurückgekommen. Das ist der schwerere Teil."
+        },
+        "weekend": {
+          "name": "Das Wochenende",
+          "text": "Wenn andere ausschlafen, legst du los."
+        },
+        "finisher": {
+          "name": "Der Endspurt",
+          "text": "Deine zweite Jahreshälfte hat die erste stehen lassen."
+        },
+        "explorer": {
+          "name": "Die Entdeckungstour",
+          "text": "Du hast vieles ausprobiert und dir Platz dafür gemacht."
+        },
+        "steady": {
+          "name": "Der ruhige Takt",
+          "text": "Kein Feuerwerk, sondern ein Rhythmus. So entstehen Gewohnheiten."
+        }
+      }
     },
     "recap": {
       "title": "Deine Woche",
@@ -355,6 +446,15 @@
       "resume": "Los geht's"
     },
     "day": {
+      "as_of": "Letzter Stand vom {date}",
+      "last": "Zuletzt {value}",
+      "repeat": "Unverändert eintragen",
+      "repeat_value": "Unverändert eintragen: {value}",
+      "log": "Eintragen",
+      "done": "Fertig",
+      "previous_week": "Vorherige Woche",
+      "next_week": "Nächste Woche",
+      "logged": "eingetragen",
       "add": "{step} hinzufügen",
       "subtract": "{step} abziehen",
       "exact_value": "Genauer Wert",
@@ -379,7 +479,7 @@
       "color": "Farbe",
       "rest_days": "Ruhetage",
       "rest_days_hint": "Wochentage, an denen das Ziel nicht verlangt wird. Sie unterbrechen keine Serie und zählen auch nicht dazu.",
-      "archived": "Archiviert: nicht mehr in der Schnellerfassung",
+      "archived": "Archiviert: nicht mehr in der Schnellerfassung, nur noch im Archiv",
       "delete": "Löschen",
       "delete_confirm": "Wirklich löschen?",
       "kind": "Was ist das?",
@@ -391,7 +491,13 @@
       "name_placeholder_measure": "Gewicht",
       "unit_placeholder_measure": "kg",
       "name_invalid": "Gib der Gewohnheit einen Namen.",
-      "number_invalid": "Gib eine Zahl zwischen {min} und {max} ein."
+      "number_invalid": "Gib eine Zahl zwischen {min} und {max} ein.",
+      "goal_scope": "Und die bisherigen Tage?",
+      "goal_scope_future": "Ab heute",
+      "goal_scope_future_hint": "Frühere Tage behalten das alte Ziel. Deine Serie bleibt.",
+      "goal_scope_all": "Rückwirkend",
+      "goal_scope_all_hint": "Jeder Tag wird neu bewertet. Kann die Serie kosten.",
+      "more": "Mehr Einstellungen"
     },
     "errors": {
       "name_invalid": "Bitte gib der Gewohnheit einen Namen mit höchstens 40 Zeichen.",
@@ -420,7 +526,18 @@
       "projected": "Bei diesem Tempo",
       "carried": "Stand vom {date}",
       "before": "Vor der ersten Messung am {date}",
-      "between": "Auf dem Weg vom {from} zum {to}"
-    }
+      "between": "Auf dem Weg vom {from} zum {to}",
+      "range_year": "Jahr",
+      "range_month": "Monat",
+      "range_week": "Woche",
+      "earlier": "Früher",
+      "later": "Später"
+    },
+    "tabs": {
+      "active": "Aktiv",
+      "archived": "Archiv"
+    },
+    "all_archived": "Alle Gewohnheiten sind archiviert. Im Archiv kannst du sie dir ansehen oder zurückholen.",
+    "goal_then": "Ziel von damals"
   }
 }
